@@ -2,12 +2,76 @@ package esp
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha1"
 	"encoding/binary"
 	"errors"
 	"testing"
 
 	"github.com/jane-rui/vowifi-go/engine/swu/ikev2"
 )
+
+func TestAESCBCSHA1PacketIndependentVerification(t *testing.T) {
+	encryptionKey := bytes.Repeat([]byte{0x11}, 16)
+	integrityKey := bytes.Repeat([]byte{0x22}, 20)
+	iv := bytes.Repeat([]byte{0x33}, aes.BlockSize)
+	inner := []byte{0x45, 0x00, 0x00, 0x18, 0xaa, 0xbb, 0x00, 0x00}
+	sa, err := NewSA(SA{
+		SPI:           0x11223344,
+		Encryption:    EncryptionAESCBC,
+		EncryptionKey: encryptionKey,
+		IntegrityKey:  integrityKey,
+		Integrity:     IntegrityHMACSHA1_96,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := sa.Seal(NextHeaderIPv4, inner, SealOptions{Sequence: 1, IV: iv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint32(packet[:4]); got != 0x11223344 {
+		t.Fatalf("SPI=%08x", got)
+	}
+	if got := binary.BigEndian.Uint32(packet[4:8]); got != 1 {
+		t.Fatalf("sequence=%d", got)
+	}
+
+	hmacInput := packet[:len(packet)-12]
+	mac := hmac.New(sha1.New, integrityKey)
+	_, _ = mac.Write(hmacInput)
+	if !hmac.Equal(packet[len(packet)-12:], mac.Sum(nil)[:12]) {
+		t.Fatal("independent HMAC-SHA1-96 verification failed")
+	}
+	body := packet[8 : len(packet)-12]
+	if !bytes.Equal(body[:aes.BlockSize], iv) {
+		t.Fatalf("IV=%x", body[:aes.BlockSize])
+	}
+	ciphertext := body[aes.BlockSize:]
+	if len(ciphertext)%aes.BlockSize != 0 {
+		t.Fatalf("ciphertext length=%d", len(ciphertext))
+	}
+	block, err := aes.NewCipher(encryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, len(ciphertext))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
+	padLength := int(plain[len(plain)-2])
+	if plain[len(plain)-1] != NextHeaderIPv4 {
+		t.Fatalf("next header=%d", plain[len(plain)-1])
+	}
+	for index := 0; index < padLength; index++ {
+		if plain[len(plain)-2-padLength+index] != byte(index+1) {
+			t.Fatalf("padding=%x", plain[len(inner):len(plain)-2])
+		}
+	}
+	if !bytes.Equal(plain[:len(plain)-padLength-2], inner) {
+		t.Fatalf("decrypted inner=%x want=%x", plain[:len(plain)-padLength-2], inner)
+	}
+}
 
 func TestSealOpenRoundTrip(t *testing.T) {
 	sa, err := NewSA(SA{

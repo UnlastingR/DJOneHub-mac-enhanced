@@ -758,6 +758,40 @@ func TestPacketSessionAdvanceIKELivenessSendsDPD(t *testing.T) {
 	}
 }
 
+func TestPacketSessionProbeIKELivenessDoesNotAdvanceSchedule(t *testing.T) {
+	start := time.Date(2026, 7, 8, 9, 0, 0, 0, time.UTC)
+	liveness, err := NewIKELivenessState(IKELivenessConfig{
+		DisableKeepalive: true,
+		DPDInterval:      30 * time.Second,
+	}, start)
+	if err != nil {
+		t.Fatalf("NewIKELivenessState() error = %v", err)
+	}
+	dpdCalls := 0
+	session, err := NewPacketSession(PacketSessionConfig{
+		ChildSA:   packetChildSA(true),
+		Transport: &captureESPPacketTransport{},
+		Liveness:  liveness,
+		DPDHandler: func(context.Context) error {
+			dpdCalls++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPacketSession() error = %v", err)
+	}
+	before := session.IKELivenessSnapshot()
+	if err := session.ProbeIKELiveness(context.Background()); err != nil {
+		t.Fatalf("ProbeIKELiveness() error = %v", err)
+	}
+	if dpdCalls != 1 {
+		t.Fatalf("DPD calls=%d", dpdCalls)
+	}
+	if after := session.IKELivenessSnapshot(); after != before {
+		t.Fatalf("liveness changed: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestPacketSessionAdvanceIKELivenessMarksResultDeadOnDPDHandlerTimeout(t *testing.T) {
 	start := time.Date(2026, 7, 8, 9, 0, 0, 0, time.UTC)
 	liveness, err := NewIKELivenessState(IKELivenessConfig{

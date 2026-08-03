@@ -358,6 +358,7 @@ var (
 	_ PacketTunnelReadSession = (*PacketSession)(nil)
 	_ MOBIKENATObserver       = (*PacketSession)(nil)
 	_ IKELivenessController   = (*PacketSession)(nil)
+	_ IKELivenessProber       = (*PacketSession)(nil)
 	_ ChildSARekeyController  = (*PacketSession)(nil)
 	_ ChildSARekeyScheduler   = (*PacketSession)(nil)
 )
@@ -403,6 +404,29 @@ func NewPacketSession(cfg PacketSessionConfig) (*PacketSession, error) {
 		dpdHandler:    cfg.DPDHandler,
 		closeHandler:  cfg.CloseHandler,
 	}, nil
+}
+
+func (s *PacketSession) ProbeIKELiveness(ctx context.Context) error {
+	if s == nil {
+		return ErrInvalidPacketTunnel
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := contextReady(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	closed := s.closed
+	handler := s.dpdHandler
+	s.mu.Unlock()
+	if closed {
+		return ErrPacketTunnelClosed
+	}
+	if handler == nil {
+		return fmt.Errorf("%w: DPD handler is nil", ErrInvalidPacketTunnel)
+	}
+	return handler(ctx)
 }
 
 func NextHeaderForInnerPacket(packet []byte) (uint8, error) {

@@ -48,6 +48,32 @@ type ESPTransportConfig struct {
 	Timeout     time.Duration
 }
 
+// ChildSADiagnostics contains only negotiated metadata. It deliberately omits
+// SK_d, KEYMAT, encryption keys, and integrity keys.
+type ChildSADiagnostics struct {
+	EncryptionID             uint16
+	EncryptionKeyBits        int
+	EncryptionKeyMaterialLen int
+	IntegrityID              uint16
+	IntegrityKeyLen          int
+	ExplicitIVLen            int
+	ICVLen                   int
+	ESN                      bool
+	InitiatorSPI             string
+	ResponderSPI             string
+	OutboundSPI              string
+	TSi                      []TrafficSelectorDiagnostics
+	TSr                      []TrafficSelectorDiagnostics
+}
+
+type TrafficSelectorDiagnostics struct {
+	IPProtocol uint8
+	StartPort  uint16
+	EndPort    uint16
+	StartAddr  string
+	EndAddr    string
+}
+
 type IKEPacketTunnelManagerConfig struct {
 	Transport                ikev2.InitTransport
 	ESPTransport             ESPPacketTransport
@@ -83,6 +109,7 @@ type IKEPacketTunnelManagerConfig struct {
 	Liveness                 IKELivenessConfig
 	ChildSARekey             ChildSARekeyPolicy
 	DisableControlPlaneHooks bool
+	OnChildSADiagnostics     func(ChildSADiagnostics)
 }
 
 type IKEPacketTunnelManager struct {
@@ -217,6 +244,9 @@ func (m *IKEPacketTunnelManager) EstablishTunnel(ctx context.Context, cfg Tunnel
 		return nil, fmt.Errorf("%w: IKE_AUTH completed without CHILD_SA", ErrTunnelNotReady)
 	}
 	child := *auth.ChildSA
+	if m.Config.OnChildSADiagnostics != nil {
+		m.Config.OnChildSADiagnostics(childSADiagnostics(child))
+	}
 	m.updateReauthenticationState(auth, operatorRealm)
 	result := tunnelResultFromIKE(cfg, epdg, init, child, mode)
 	closeHandler, mobikeHandler, rekeyHandler, dpdHandler := m.controlHandlers(transport, init, auth, child, result, transportCfg)
@@ -278,6 +308,54 @@ func (m *IKEPacketTunnelManager) EstablishTunnel(ctx context.Context, cfg Tunnel
 		return nil, fmt.Errorf("%w: packet session factory returned nil", ErrInvalidIKETunnelManager)
 	}
 	return session, nil
+}
+
+func childSADiagnostics(child ikev2.ChildSAResult) ChildSADiagnostics {
+	profile := child.Keys.Profile
+	keyBytes := profile.EncryptionKeyLength
+	ivLength := 16
+	icvLength := 0
+	if profile.EncryptionID == ikev2.ENCR_AES_GCM_16 && keyBytes >= 4 {
+		keyBytes -= 4
+		ivLength = 8
+		icvLength = 16
+	} else {
+		switch profile.IntegrityID {
+		case ikev2.INTEG_HMAC_SHA1_96:
+			icvLength = 12
+		case ikev2.INTEG_HMAC_SHA2_256_128:
+			icvLength = 16
+		}
+	}
+	return ChildSADiagnostics{
+		EncryptionID:             profile.EncryptionID,
+		EncryptionKeyBits:        keyBytes * 8,
+		EncryptionKeyMaterialLen: profile.EncryptionKeyLength,
+		IntegrityID:              profile.IntegrityID,
+		IntegrityKeyLen:          profile.IntegrityKeyLength,
+		ExplicitIVLen:            ivLength,
+		ICVLen:                   icvLength,
+		ESN:                      profile.ESN,
+		InitiatorSPI:             hex.EncodeToString(child.LocalSPI),
+		ResponderSPI:             hex.EncodeToString(child.RemoteSPI),
+		OutboundSPI:              hex.EncodeToString(child.RemoteSPI),
+		TSi:                      trafficSelectorDiagnostics(child.TSi),
+		TSr:                      trafficSelectorDiagnostics(child.TSr),
+	}
+}
+
+func trafficSelectorDiagnostics(selectors ikev2.TrafficSelectors) []TrafficSelectorDiagnostics {
+	out := make([]TrafficSelectorDiagnostics, 0, len(selectors.Selectors))
+	for _, selector := range selectors.Selectors {
+		out = append(out, TrafficSelectorDiagnostics{
+			IPProtocol: selector.IPProtocol,
+			StartPort:  selector.StartPort,
+			EndPort:    selector.EndPort,
+			StartAddr:  selector.StartAddr.String(),
+			EndAddr:    selector.EndAddr.String(),
+		})
+	}
+	return out
 }
 
 func childSAWithSPI(sa ikev2.SecurityAssociation, spi []byte) ikev2.SecurityAssociation {

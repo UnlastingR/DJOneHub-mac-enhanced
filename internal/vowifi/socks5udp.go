@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -31,10 +32,13 @@ type SOCKS5UDPDataplane struct {
 	stateMu sync.RWMutex
 	target  string
 	marker  bool
+	espIV   int
+	espICV  int
 
 	ikeMu   sync.Mutex
 	writeMu sync.Mutex
 	close   sync.Once
+	espLog  sync.Once
 	done    chan struct{}
 	ikeRx   chan []byte
 	espRx   chan []byte
@@ -177,7 +181,43 @@ func (d *SOCKS5UDPDataplane) SendESPPacket(ctx context.Context, packet []byte) e
 	if len(packet) < 8 {
 		return errors.New("ESP packet is too short")
 	}
-	return d.send(ctx, packet)
+	spi := binary.BigEndian.Uint32(packet[0:4])
+	if spi == 0 {
+		return errors.New("ESP packet has a zero SPI")
+	}
+	if err := d.send(ctx, packet); err != nil {
+		return err
+	}
+	d.espLog.Do(func() {
+		target, _ := d.ikeEndpoint()
+		d.stateMu.RLock()
+		ivLength := d.espIV
+		icvLength := d.espICV
+		d.stateMu.RUnlock()
+		ciphertextLength := len(packet) - 8 - ivLength - icvLength
+		local := ""
+		if address := d.LocalNetworkAddr(); address != nil {
+			local = address.String()
+		}
+		relay := ""
+		if d.relay != nil {
+			relay = d.relay.String()
+		}
+		log.Printf("VoWiFi first ESP submitted: association=%s->%s target=%s spi=%08x sequence=%d esp_len=%d iv_len=%d ciphertext_len=%d ciphertext_len_mod_16=%d hmac_input_len=%d icv_len=%d non_esp_marker=false",
+			local, relay, target, spi, binary.BigEndian.Uint32(packet[4:8]), len(packet), ivLength,
+			ciphertextLength, ciphertextLength%16, len(packet)-icvLength, icvLength)
+	})
+	return nil
+}
+
+func (d *SOCKS5UDPDataplane) SetESPPacketLayout(ivLength, icvLength int) {
+	if d == nil || ivLength < 0 || icvLength < 0 {
+		return
+	}
+	d.stateMu.Lock()
+	d.espIV = ivLength
+	d.espICV = icvLength
+	d.stateMu.Unlock()
 }
 
 func (d *SOCKS5UDPDataplane) SendNATTKeepalive(ctx context.Context) error {
@@ -461,5 +501,6 @@ func (d *SOCKS5UDPDataplane) pinTargetFromResponse(source string) bool {
 		return false
 	}
 	d.target = net.JoinHostPort(sourceHost, currentPort)
+	log.Printf("VoWiFi ePDG endpoint pinned from SOCKS5 response: target=%s", d.target)
 	return true
 }

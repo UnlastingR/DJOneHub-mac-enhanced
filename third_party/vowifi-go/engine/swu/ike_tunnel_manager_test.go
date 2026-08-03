@@ -21,6 +21,7 @@ func TestIKEPacketTunnelManagerEstablishesPacketSession(t *testing.T) {
 	var gotIKETransport IKETransportConfig
 	var gotESPTransport ESPTransportConfig
 	var gotPacketConfig PacketSessionConfig
+	var gotChildDiagnostics ChildSADiagnostics
 
 	manager := NewIKEPacketTunnelManager(IKEPacketTunnelManagerConfig{
 		SIM:      ikeTunnelAKAProvider{},
@@ -58,6 +59,9 @@ func TestIKEPacketTunnelManagerEstablishesPacketSession(t *testing.T) {
 			gotPacketConfig = cfg
 			return NewPacketSession(cfg)
 		},
+		OnChildSADiagnostics: func(diagnostics ChildSADiagnostics) {
+			gotChildDiagnostics = diagnostics
+		},
 	})
 
 	session, err := manager.EstablishTunnel(context.Background(), TunnelConfig{
@@ -93,6 +97,10 @@ func TestIKEPacketTunnelManagerEstablishesPacketSession(t *testing.T) {
 	}
 	if !result.MOBIKESupported || result.ChildSAIdentifier != "cafebabe/22222222" {
 		t.Fatalf("result MOBIKE/child id = %+v", result)
+	}
+	if gotChildDiagnostics.InitiatorSPI != "cafebabe" || gotChildDiagnostics.ResponderSPI != "22222222" ||
+		gotChildDiagnostics.OutboundSPI != "22222222" || gotChildDiagnostics.IntegrityID != ikev2.INTEG_HMAC_SHA2_256_128 {
+		t.Fatalf("child diagnostics=%+v", gotChildDiagnostics)
 	}
 	if gotIKETransport.RemoteAddr != "epdg.example:4500" || gotIKETransport.LocalAddr != "192.0.2.10:0" || !gotIKETransport.UseNonESPMarker {
 		t.Fatalf("IKE transport=%+v", gotIKETransport)
@@ -143,6 +151,44 @@ func TestIKEPacketTunnelManagerEstablishesPacketSession(t *testing.T) {
 	}
 	if !espTransport.closed {
 		t.Fatalf("ESP transport was not closed")
+	}
+}
+
+func TestChildSADiagnosticsReportsCBCSHA1MetadataOnly(t *testing.T) {
+	diagnostics := childSADiagnostics(ikev2.ChildSAResult{
+		LocalSPI:  []byte{0xca, 0xfe, 0xba, 0xbe},
+		RemoteSPI: []byte{0xde, 0xad, 0xbe, 0xef},
+		Keys: ikev2.ChildSAKeys{Profile: ikev2.ESPKeyProfile{
+			EncryptionID:        ikev2.ENCR_AES_CBC,
+			EncryptionKeyLength: 16,
+			IntegrityID:         ikev2.INTEG_HMAC_SHA1_96,
+			IntegrityKeyLength:  20,
+		}},
+		TSi: ikev2.TrafficSelectors{Selectors: []ikev2.TrafficSelector{{
+			IPProtocol: 0,
+			StartPort:  0,
+			EndPort:    65535,
+			StartAddr:  net.IPv4(10, 4, 93, 71),
+			EndAddr:    net.IPv4(10, 4, 93, 71),
+		}}},
+		TSr: ikev2.TrafficSelectors{Selectors: []ikev2.TrafficSelector{{
+			IPProtocol: 0,
+			StartPort:  0,
+			EndPort:    65535,
+			StartAddr:  net.IPv4zero,
+			EndAddr:    net.IPv4bcast,
+		}}},
+	})
+	if diagnostics.EncryptionKeyBits != 128 || diagnostics.EncryptionKeyMaterialLen != 16 ||
+		diagnostics.IntegrityKeyLen != 20 || diagnostics.ExplicitIVLen != 16 || diagnostics.ICVLen != 12 {
+		t.Fatalf("algorithm diagnostics=%+v", diagnostics)
+	}
+	if diagnostics.InitiatorSPI != "cafebabe" || diagnostics.ResponderSPI != "deadbeef" ||
+		diagnostics.OutboundSPI != "deadbeef" || len(diagnostics.TSi) != 1 || len(diagnostics.TSr) != 1 {
+		t.Fatalf("SA diagnostics=%+v", diagnostics)
+	}
+	if diagnostics.TSi[0].StartAddr != "10.4.93.71" || diagnostics.TSr[0].EndAddr != "255.255.255.255" {
+		t.Fatalf("traffic selector diagnostics=%+v/%+v", diagnostics.TSi, diagnostics.TSr)
 	}
 }
 

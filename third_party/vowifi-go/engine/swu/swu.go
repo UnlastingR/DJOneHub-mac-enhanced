@@ -164,6 +164,12 @@ type IKELivenessController interface {
 	IKELivenessSnapshot() IKELivenessSnapshot
 }
 
+// IKELivenessProber performs one encrypted INFORMATIONAL exchange without
+// advancing the scheduled liveness state.
+type IKELivenessProber interface {
+	ProbeIKELiveness(context.Context) error
+}
+
 type ChildSARekeyController interface {
 	RekeyChildSA(context.Context) (TunnelResult, error)
 }

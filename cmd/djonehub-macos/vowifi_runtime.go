@@ -307,6 +307,17 @@ func (c *voWiFiRuntimeController) runStart(parent context.Context, done chan str
 		ESPTransportFactory: func(swu.TunnelConfig, swu.ESPTransportConfig) (swu.ESPPacketTransport, error) {
 			return dataplane, nil
 		},
+		OnChildSADiagnostics: func(diagnostics swu.ChildSADiagnostics) {
+			dataplane.SetESPPacketLayout(diagnostics.ExplicitIVLen, diagnostics.ICVLen)
+			log.Printf("VoWiFi CHILD_SA selected: encryption=%s(%d) key_bits=%d keymat_bytes=%d integrity=%s(%d) integrity_key_bytes=%d iv_len=%d icv_len=%d esn=%t initiator_spi=%s responder_spi=%s outbound_spi=%s TSi=%s TSr=%s",
+				voWiFiEncryptionName(diagnostics.EncryptionID), diagnostics.EncryptionID,
+				diagnostics.EncryptionKeyBits, diagnostics.EncryptionKeyMaterialLen,
+				voWiFiIntegrityName(diagnostics.IntegrityID), diagnostics.IntegrityID,
+				diagnostics.IntegrityKeyLen, diagnostics.ExplicitIVLen, diagnostics.ICVLen,
+				diagnostics.ESN, diagnostics.InitiatorSPI, diagnostics.ResponderSPI,
+				diagnostics.OutboundSPI, formatVoWiFiTrafficSelectors(diagnostics.TSi),
+				formatVoWiFiTrafficSelectors(diagnostics.TSr))
+		},
 	}
 	routing := &voWiFiMacRoutingManager{helper: helper}
 	baseTunnel := swu.NewTUNIKETunnelManager(ikeConfig, swu.TUNTunnelManagerConfig{
@@ -444,6 +455,40 @@ func voWiFiVodafoneChildSA() ikev2.SecurityAssociation {
 		proposal(1, 256),
 		proposal(2, 128),
 	}}
+}
+
+func voWiFiEncryptionName(id uint16) string {
+	switch id {
+	case ikev2.ENCR_AES_CBC:
+		return "AES-CBC"
+	case ikev2.ENCR_AES_GCM_16:
+		return "AES-GCM-16"
+	default:
+		return "unknown"
+	}
+}
+
+func voWiFiIntegrityName(id uint16) string {
+	switch id {
+	case ikev2.INTEG_HMAC_SHA1_96:
+		return "HMAC-SHA1-96"
+	case ikev2.INTEG_HMAC_SHA2_256_128:
+		return "HMAC-SHA2-256-128"
+	default:
+		return "none-or-unknown"
+	}
+}
+
+func formatVoWiFiTrafficSelectors(selectors []swu.TrafficSelectorDiagnostics) string {
+	if len(selectors) == 0 {
+		return "[]"
+	}
+	formatted := make([]string, 0, len(selectors))
+	for _, selector := range selectors {
+		formatted = append(formatted, fmt.Sprintf("%s-%s proto=%d ports=%d-%d",
+			selector.StartAddr, selector.EndAddr, selector.IPProtocol, selector.StartPort, selector.EndPort))
+	}
+	return "[" + strings.Join(formatted, "; ") + "]"
 }
 
 func (c *voWiFiRuntimeController) Stop(ctx context.Context) (voWiFiRuntimeStatus, error) {
@@ -674,7 +719,17 @@ func (m *voWiFiTrackingTunnelManager) EstablishTunnel(ctx context.Context, cfg s
 		return nil, err
 	}
 	result := session.Result()
-	log.Printf("VoWiFi ePDG tunnel established: inner=%s dns=%v pcscf=%v epdg=%s", result.LocalInnerIP, result.DNSServers, result.PCSCFServers, result.EPDGAddress)
+	log.Printf("VoWiFi ePDG tunnel established: inner=%s dns=%v pcscf=%v epdg=%s child_sa=%s", result.LocalInnerIP, result.DNSServers, result.PCSCFServers, result.EPDGAddress, result.ChildSAIdentifier)
+	if prober, ok := session.(swu.IKELivenessProber); ok {
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		probeErr := prober.ProbeIKELiveness(probeCtx)
+		cancel()
+		if probeErr != nil {
+			log.Printf("VoWiFi post-CHILD_SA IKE DPD probe failed over UDP/4500: %v", probeErr)
+		} else {
+			log.Printf("VoWiFi post-CHILD_SA IKE DPD probe succeeded over UDP/4500")
+		}
+	}
 	m.mu.Lock()
 	m.last = session
 	m.mu.Unlock()
