@@ -75,41 +75,44 @@ type TrafficSelectorDiagnostics struct {
 }
 
 type IKEPacketTunnelManagerConfig struct {
-	Transport                ikev2.InitTransport
-	ESPTransport             ESPPacketTransport
-	SIM                      sim.AKAProvider
-	Random                   io.Reader
-	Timeout                  time.Duration
-	LocalIP                  net.IP
-	RemoteIP                 net.IP
-	LocalPort                uint16
-	RemotePort               uint16
-	UseNonESPMarker          bool
-	ForceNATTraversal        bool
-	EAPIdentity              string
-	Reauthentication         EAPReauthenticationState
-	OnReauthenticationState  func(EAPReauthenticationState)
-	ReauthenticationLifetime time.Duration
-	InitiatorID              ikev2.Identity
-	IKETransportFactory      IKETransportFactory
-	ESPTransportFactory      IKEESPTransportFactory
-	InitRunner               IKEInitRunner
-	AuthRunner               IKEAuthRunner
-	PacketSessionFactory     IKEPacketSessionFactory
-	KernelXFRMManager        KernelXFRMManager
-	KernelXFRMConfig         KernelXFRMConfig
-	SA                       ikev2.SecurityAssociation
-	ChildSA                  ikev2.SecurityAssociation
-	ChildSPI                 []byte
-	TSi                      ikev2.TrafficSelectors
-	TSr                      ikev2.TrafficSelectors
-	Configuration            ikev2.Configuration
-	AdditionalAddresses      []net.IP
-	NoAdditionalAddresses    bool
-	Liveness                 IKELivenessConfig
-	ChildSARekey             ChildSARekeyPolicy
-	DisableControlPlaneHooks bool
-	OnChildSADiagnostics     func(ChildSADiagnostics)
+	Transport                  ikev2.InitTransport
+	ESPTransport               ESPPacketTransport
+	SIM                        sim.AKAProvider
+	Random                     io.Reader
+	Timeout                    time.Duration
+	LocalIP                    net.IP
+	RemoteIP                   net.IP
+	LocalPort                  uint16
+	RemotePort                 uint16
+	UseNonESPMarker            bool
+	ForceNATTraversal          bool
+	EAPIdentity                string
+	Reauthentication           EAPReauthenticationState
+	OnReauthenticationState    func(EAPReauthenticationState)
+	ReauthenticationLifetime   time.Duration
+	InitiatorID                ikev2.Identity
+	IKETransportFactory        IKETransportFactory
+	ESPTransportFactory        IKEESPTransportFactory
+	InitRunner                 IKEInitRunner
+	AuthRunner                 IKEAuthRunner
+	PacketSessionFactory       IKEPacketSessionFactory
+	KernelXFRMManager          KernelXFRMManager
+	KernelXFRMConfig           KernelXFRMConfig
+	SA                         ikev2.SecurityAssociation
+	ChildSA                    ikev2.SecurityAssociation
+	ChildSPI                   []byte
+	TSi                        ikev2.TrafficSelectors
+	TSr                        ikev2.TrafficSelectors
+	Configuration              ikev2.Configuration
+	AdditionalAddresses        []net.IP
+	NoAdditionalAddresses      bool
+	Liveness                   IKELivenessConfig
+	ChildSARekey               ChildSARekeyPolicy
+	DisableControlPlaneHooks   bool
+	OnChildSADiagnostics       func(ChildSADiagnostics)
+	RequireKeyVerification     bool
+	OnKeyDerivationDiagnostics func(ikev2.KeyDerivationDiagnostics)
+	OnChildSARekeyDiagnostics  func(ikev2.ChildKeyDerivationDiagnostics)
 }
 
 type IKEPacketTunnelManager struct {
@@ -246,6 +249,24 @@ func (m *IKEPacketTunnelManager) EstablishTunnel(ctx context.Context, cfg Tunnel
 	child := *auth.ChildSA
 	if m.Config.OnChildSADiagnostics != nil {
 		m.Config.OnChildSADiagnostics(childSADiagnostics(child))
+	}
+	if m.Config.RequireKeyVerification || m.Config.OnKeyDerivationDiagnostics != nil {
+		keyDiagnostics, keyDiagnosticsErr := ikev2.VerifyKeyDerivationIndependent(init, child)
+		if keyDiagnosticsErr == nil && m.Config.OnKeyDerivationDiagnostics != nil {
+			m.Config.OnKeyDerivationDiagnostics(keyDiagnostics)
+		}
+		if m.Config.RequireKeyVerification {
+			if keyDiagnosticsErr != nil {
+				return nil, fmt.Errorf("verify IKE and CHILD_SA key derivation: %w", keyDiagnosticsErr)
+			}
+			if !keyDiagnostics.Valid() {
+				return nil, fmt.Errorf("%w: skeyseed=%t ike_profile=%t ike_keymat=%t ike_keys=%t child_profile=%t child_keys=%t",
+					ikev2.ErrIndependentKeyVerification, keyDiagnostics.SKEYSEEDMatch,
+					keyDiagnostics.IKEProfileMatch, keyDiagnostics.IKEKeyMaterialMatch,
+					keyDiagnostics.IKEKeysMatch, keyDiagnostics.ChildProfileMatch,
+					keyDiagnostics.ChildKeysMatch)
+			}
+		}
 	}
 	m.updateReauthenticationState(auth, operatorRealm)
 	result := tunnelResultFromIKE(cfg, epdg, init, child, mode)
@@ -537,19 +558,21 @@ func (m *IKEPacketTunnelManager) controlHandlers(transport ikev2.InitTransport, 
 		return nil, nil, nil, nil
 	}
 	control := &ikePacketTunnelControl{
-		transport:             transport,
-		init:                  init,
-		keys:                  init.Keys,
-		child:                 child,
-		nextMessageID:         auth.NextMessageID,
-		result:                result,
-		localIP:               transportCfg.LocalIP,
-		remoteIP:              transportCfg.RemoteIP,
-		localPort:             transportCfg.LocalPort,
-		remotePort:            transportCfg.RemotePort,
-		additionalAddresses:   cloneIPs(m.Config.AdditionalAddresses),
-		noAdditionalAddresses: m.Config.NoAdditionalAddresses,
-		random:                m.Config.Random,
+		transport:                 transport,
+		init:                      init,
+		keys:                      init.Keys,
+		child:                     child,
+		nextMessageID:             auth.NextMessageID,
+		result:                    result,
+		localIP:                   transportCfg.LocalIP,
+		remoteIP:                  transportCfg.RemoteIP,
+		localPort:                 transportCfg.LocalPort,
+		remotePort:                transportCfg.RemotePort,
+		additionalAddresses:       cloneIPs(m.Config.AdditionalAddresses),
+		noAdditionalAddresses:     m.Config.NoAdditionalAddresses,
+		random:                    m.Config.Random,
+		requireKeyVerification:    m.Config.RequireKeyVerification,
+		onChildSARekeyDiagnostics: m.Config.OnChildSARekeyDiagnostics,
 	}
 	closeHandler := control.close
 	var mobikeHandler func(context.Context, MOBIKERequest) (MOBIKEResult, error)
@@ -560,20 +583,22 @@ func (m *IKEPacketTunnelManager) controlHandlers(transport ikev2.InitTransport, 
 }
 
 type ikePacketTunnelControl struct {
-	mu                    sync.Mutex
-	transport             ikev2.InitTransport
-	init                  ikev2.InitResult
-	keys                  ikev2.IKEKeys
-	child                 ikev2.ChildSAResult
-	nextMessageID         uint32
-	result                TunnelResult
-	localIP               net.IP
-	remoteIP              net.IP
-	localPort             uint16
-	remotePort            uint16
-	additionalAddresses   []net.IP
-	noAdditionalAddresses bool
-	random                io.Reader
+	mu                        sync.Mutex
+	transport                 ikev2.InitTransport
+	init                      ikev2.InitResult
+	keys                      ikev2.IKEKeys
+	child                     ikev2.ChildSAResult
+	nextMessageID             uint32
+	result                    TunnelResult
+	localIP                   net.IP
+	remoteIP                  net.IP
+	localPort                 uint16
+	remotePort                uint16
+	additionalAddresses       []net.IP
+	noAdditionalAddresses     bool
+	random                    io.Reader
+	requireKeyVerification    bool
+	onChildSARekeyDiagnostics func(ikev2.ChildKeyDerivationDiagnostics)
 }
 
 func (c *ikePacketTunnelControl) close(ctx context.Context) error {
@@ -623,6 +648,18 @@ func (c *ikePacketTunnelControl) rekeyChildSA(ctx context.Context) (ikev2.ChildS
 	}
 	if res.NextMessageID != 0 {
 		c.nextMessageID = res.NextMessageID
+	}
+	diagnostics, diagnosticsErr := ikev2.VerifyChildKeyDerivationIndependent(c.init.PRF, c.keys.SKD, res.RequestNonce, res.ResponseNonce, res.ChildSA)
+	if diagnosticsErr == nil && c.onChildSARekeyDiagnostics != nil {
+		c.onChildSARekeyDiagnostics(diagnostics)
+	}
+	if c.requireKeyVerification {
+		if diagnosticsErr != nil {
+			return ikev2.ChildSAResult{}, fmt.Errorf("verify rekeyed CHILD_SA key derivation: %w", diagnosticsErr)
+		}
+		if !diagnostics.Valid() {
+			return ikev2.ChildSAResult{}, fmt.Errorf("%w: rekey child_profile=%t child_keys=%t", ikev2.ErrIndependentKeyVerification, diagnostics.ProfileMatch, diagnostics.KeysMatch)
+		}
 	}
 	c.child = res.ChildSA
 	c.result.ChildSAIdentifier = childSAIdentifier(res.ChildSA)

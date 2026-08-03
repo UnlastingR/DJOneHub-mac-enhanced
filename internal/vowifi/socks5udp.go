@@ -1,6 +1,7 @@
 package vowifi
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -35,14 +36,18 @@ type SOCKS5UDPDataplane struct {
 	espIV   int
 	espICV  int
 
-	ikeMu   sync.Mutex
-	writeMu sync.Mutex
-	close   sync.Once
-	espLog  sync.Once
-	done    chan struct{}
-	ikeRx   chan []byte
-	espRx   chan []byte
-	errors  chan error
+	ikeMu           sync.Mutex
+	writeMu         sync.Mutex
+	close           sync.Once
+	espLog          sync.Once
+	ikeAuthWireLog  sync.Once
+	ikeChildWireLog sync.Once
+	ikeInfoWireLog  sync.Once
+	espWireLog      sync.Once
+	done            chan struct{}
+	ikeRx           chan []byte
+	espRx           chan []byte
+	errors          chan error
 }
 
 func NewSOCKS5UDPDataplane(ctx context.Context, proxyAddress, target string, timeout time.Duration) (*SOCKS5UDPDataplane, error) {
@@ -277,6 +282,18 @@ func (d *SOCKS5UDPDataplane) sendTo(ctx context.Context, target string, payload 
 	if err != nil {
 		return err
 	}
+	encodedTarget, encodedPayload, err := decodeSOCKS5UDPDatagramFrom(datagram)
+	if err != nil {
+		return fmt.Errorf("validate encoded SOCKS5 UDP datagram: %w", err)
+	}
+	if encodedTarget != target || !bytes.Equal(encodedPayload, payload) {
+		return fmt.Errorf("encoded SOCKS5 UDP datagram mismatch: target=%q encoded=%q payload_exact=%t", target, encodedTarget, bytes.Equal(encodedPayload, payload))
+	}
+	portBytes, err := socks5UDPPortBytes(datagram)
+	if err != nil {
+		return fmt.Errorf("inspect encoded SOCKS5 UDP target port: %w", err)
+	}
+	d.logEncodedSOCKS5Datagram(target, payload, portBytes)
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	deadline := time.Now().Add(d.timeout)
@@ -288,6 +305,39 @@ func (d *SOCKS5UDPDataplane) sendTo(ctx context.Context, target string, payload 
 	_ = d.udp.SetWriteDeadline(deadline)
 	_, err = d.udp.WriteToUDP(datagram, d.relay)
 	return err
+}
+
+func (d *SOCKS5UDPDataplane) logEncodedSOCKS5Datagram(target string, payload []byte, portBytes [2]byte) {
+	_, port, err := net.SplitHostPort(target)
+	if err != nil || port != "4500" {
+		return
+	}
+	kind := ""
+	marker := false
+	var once *sync.Once
+	switch {
+	case len(payload) >= 23 && binary.BigEndian.Uint32(payload[:4]) == 0:
+		marker = true
+		exchangeType := payload[22]
+		switch exchangeType {
+		case 35:
+			kind, once = "IKE_AUTH", &d.ikeAuthWireLog
+		case 36:
+			kind, once = "CREATE_CHILD_SA", &d.ikeChildWireLog
+		case 37:
+			kind, once = "INFORMATIONAL", &d.ikeInfoWireLog
+		}
+	case len(payload) >= 8 && binary.BigEndian.Uint32(payload[:4]) != 0:
+		kind, once = "ESP", &d.espWireLog
+	}
+	if once == nil {
+		return
+	}
+	first4 := binary.BigEndian.Uint32(payload[:4])
+	once.Do(func() {
+		log.Printf("VoWiFi SOCKS5 encoded UDP: kind=%s requested_target=%s encoded_target=%s encoded_port_bytes=%02x%02x payload_len=%d first4=%08x non_esp_marker=%t payload_exact=true",
+			kind, target, target, portBytes[0], portBytes[1], len(payload), first4, marker)
+	})
 }
 
 func (d *SOCKS5UDPDataplane) readLoop() {
@@ -479,6 +529,32 @@ func decodeSOCKS5UDPDatagramFrom(datagram []byte) (string, []byte, error) {
 	port := binary.BigEndian.Uint16(datagram[index : index+2])
 	index += 2
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), append([]byte(nil), datagram[index:]...), nil
+}
+
+func socks5UDPPortBytes(datagram []byte) ([2]byte, error) {
+	var result [2]byte
+	if len(datagram) < 4 || datagram[0] != 0 || datagram[1] != 0 || datagram[2] != 0 {
+		return result, errors.New("invalid SOCKS5 UDP datagram header")
+	}
+	index := 4
+	switch datagram[3] {
+	case socksAddressIPv4:
+		index += net.IPv4len
+	case socksAddressIPv6:
+		index += net.IPv6len
+	case socksAddressDomain:
+		if len(datagram) <= index {
+			return result, errors.New("truncated SOCKS5 UDP hostname")
+		}
+		index += 1 + int(datagram[index])
+	default:
+		return result, errors.New("unsupported SOCKS5 UDP address type")
+	}
+	if index+2 > len(datagram) {
+		return result, errors.New("truncated SOCKS5 UDP target port")
+	}
+	copy(result[:], datagram[index:index+2])
+	return result, nil
 }
 
 // pinTargetFromResponse keeps IKE and ESP on the ePDG backend selected for the

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -295,12 +296,13 @@ func (c *voWiFiRuntimeController) runStart(parent context.Context, done chan str
 		return
 	}
 	ikeConfig := swu.IKEPacketTunnelManagerConfig{
-		SIM:               provider,
-		Timeout:           25 * time.Second,
-		RemotePort:        500,
-		ForceNATTraversal: true,
-		SA:                voWiFiVodafoneIKESA(),
-		ChildSA:           voWiFiVodafoneChildSA(),
+		SIM:                    provider,
+		Timeout:                25 * time.Second,
+		RemotePort:             500,
+		ForceNATTraversal:      true,
+		SA:                     voWiFiVodafoneIKESA(),
+		ChildSA:                voWiFiVodafoneChildSA(),
+		RequireKeyVerification: true,
 		IKETransportFactory: func(swu.TunnelConfig, swu.IKETransportConfig) (ikev2.InitTransport, error) {
 			return dataplane, nil
 		},
@@ -317,6 +319,24 @@ func (c *voWiFiRuntimeController) runStart(parent context.Context, done chan str
 				diagnostics.ESN, diagnostics.InitiatorSPI, diagnostics.ResponderSPI,
 				diagnostics.OutboundSPI, formatVoWiFiTrafficSelectors(diagnostics.TSi),
 				formatVoWiFiTrafficSelectors(diagnostics.TSr))
+		},
+		OnKeyDerivationDiagnostics: func(diagnostics ikev2.KeyDerivationDiagnostics) {
+			log.Printf("VoWiFi independent key verification: valid=%t prf=%s skeyseed_match=%t ike_profile_match=%t ike_keymat_len=%d ike_keymat_match=%t ike_keys_match=%t sk_d_len=%d sk_d_fp=%s child_profile_match=%t child_keymat_len=%d child_keys_match=%t i2r_encr_fp=%s i2r_integ_fp=%s r2i_encr_fp=%s r2i_integ_fp=%s",
+				diagnostics.Valid(), diagnostics.PRF, diagnostics.SKEYSEEDMatch,
+				diagnostics.IKEProfileMatch, diagnostics.IKEKeyMaterialLen,
+				diagnostics.IKEKeyMaterialMatch, diagnostics.IKEKeysMatch,
+				diagnostics.SKDLen, diagnostics.SKDFingerprint,
+				diagnostics.ChildProfileMatch, diagnostics.ChildKeyMaterialLen,
+				diagnostics.ChildKeysMatch, diagnostics.I2REncryptionFingerprint,
+				diagnostics.I2RIntegrityFingerprint, diagnostics.R2IEncryptionFingerprint,
+				diagnostics.R2IIntegrityFingerprint)
+		},
+		OnChildSARekeyDiagnostics: func(diagnostics ikev2.ChildKeyDerivationDiagnostics) {
+			log.Printf("VoWiFi independent CREATE_CHILD_SA key verification: valid=%t prf=%s child_profile_match=%t child_keymat_len=%d child_keys_match=%t i2r_encr_fp=%s i2r_integ_fp=%s r2i_encr_fp=%s r2i_integ_fp=%s",
+				diagnostics.Valid(), diagnostics.PRF, diagnostics.ProfileMatch,
+				diagnostics.KeyMaterialLen, diagnostics.KeysMatch,
+				diagnostics.I2REncryptionFingerprint, diagnostics.I2RIntegrityFingerprint,
+				diagnostics.R2IEncryptionFingerprint, diagnostics.R2IIntegrityFingerprint)
 		},
 	}
 	routing := &voWiFiMacRoutingManager{helper: helper}
@@ -730,10 +750,61 @@ func (m *voWiFiTrackingTunnelManager) EstablishTunnel(ctx context.Context, cfg s
 			log.Printf("VoWiFi post-CHILD_SA IKE DPD probe succeeded over UDP/4500")
 		}
 	}
+	if os.Getenv("DJONEHUB_VOWIFI_REKEY_PROBE") == "1" {
+		controller, ok := session.(swu.ChildSARekeyController)
+		if !ok {
+			log.Printf("VoWiFi CREATE_CHILD_SA diagnostic skipped: tunnel session cannot rekey")
+		} else {
+			oldIdentifier := result.ChildSAIdentifier
+			rekeyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			rekeyed, rekeyErr := controller.RekeyChildSA(rekeyCtx)
+			cancel()
+			if rekeyErr != nil {
+				log.Printf("VoWiFi CREATE_CHILD_SA diagnostic failed: %v", rekeyErr)
+			} else {
+				result = rekeyed
+				log.Printf("VoWiFi CREATE_CHILD_SA diagnostic succeeded: old_child_sa=%s new_child_sa=%s", oldIdentifier, result.ChildSAIdentifier)
+			}
+		}
+	}
+	probeVoWiFiSmallESP(ctx, session, result)
 	m.mu.Lock()
 	m.last = session
 	m.mu.Unlock()
 	return session, nil
+}
+
+func probeVoWiFiSmallESP(ctx context.Context, session swu.TunnelSession, result swu.TunnelResult) {
+	if len(result.DNSServers) == 0 {
+		log.Printf("VoWiFi small ESP DNS probe skipped: ePDG supplied no DNS server")
+		return
+	}
+	host := strings.TrimSpace(result.EPDGAddress)
+	if parsedHost, _, err := net.SplitHostPort(parseHostPortTarget(host, 53)); err == nil {
+		host = strings.Trim(parsedHost, "[]")
+	}
+	if host == "" || net.ParseIP(host) != nil {
+		host = "epdg.epc.mnc015.mcc234.pub.3gppnetwork.org"
+	}
+	host = strings.TrimSuffix(host, ".") + "."
+	before := voWiFiSessionPacketStats(session)
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	addresses, probeErr := voiceclient.DNSResolverForServers(result.DNSServers[:1], 3*time.Second).LookupIPAddr(probeCtx, host)
+	cancel()
+	after := voWiFiSessionPacketStats(session)
+	log.Printf("VoWiFi small ESP DNS probe: host=%s dns=%s answers=%d error=%v inner_out_delta=%d esp_out_delta=%d inner_in_delta=%d esp_in_delta=%d",
+		host, result.DNSServers[0], len(addresses), probeErr,
+		after.OutboundInnerPackets-before.OutboundInnerPackets,
+		after.OutboundESPPackets-before.OutboundESPPackets,
+		after.InboundInnerPackets-before.InboundInnerPackets,
+		after.InboundESPPackets-before.InboundESPPackets)
+}
+
+func voWiFiSessionPacketStats(session swu.TunnelSession) swu.PacketTunnelStats {
+	if provider, ok := session.(interface{ PacketStats() swu.PacketTunnelStats }); ok {
+		return provider.PacketStats()
+	}
+	return swu.PacketTunnelStats{}
 }
 
 func (m *voWiFiTrackingTunnelManager) Result() swu.TunnelResult {
