@@ -118,4 +118,4 @@ VOHIVE_DIR="$consumer" \
 	VOHIVE_COMPAT_PACKAGES="./internal/compat" \
 	VOHIVE_COMPAT_RUN="TestCompatRewrite" \
 	VOHIVE_COMPAT_TMPDIR="$tmpdir/work" \
-	"$ROOT/scripts/compat-vohive.sh"
+	bash "$ROOT/scripts/compat-vohive.sh"

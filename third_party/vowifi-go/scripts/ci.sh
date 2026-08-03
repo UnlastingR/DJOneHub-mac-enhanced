@@ -49,7 +49,7 @@ go_mod_version() {
 }
 
 module_path_check() {
-	local expected legacy_base legacy_module module_path
+	local expected legacy_base legacy_module module_path file line
 	local module_files=()
 	local legacy_refs=()
 
@@ -67,9 +67,13 @@ module_path_check() {
 	fi
 	printf '\n==> verified module path: %s\n' "$module_path"
 
-	mapfile -d '' module_files < <(find . \( -name '*.go' -o -name go.mod -o -name go.work \) -not -path './.git/*' -print0)
+	while IFS= read -r -d '' file; do
+		module_files[${#module_files[@]}]="$file"
+	done < <(find . \( -name '*.go' -o -name go.mod -o -name go.work \) -not -path './.git/*' -print0)
 	if [[ ${#module_files[@]} -gt 0 ]]; then
-		mapfile -t legacy_refs < <(grep -nH -- "$legacy_module" "${module_files[@]}" 2>/dev/null || true)
+		while IFS= read -r line; do
+			legacy_refs[${#legacy_refs[@]}]="$line"
+		done < <(grep -nH -- "$legacy_module" "${module_files[@]}" 2>/dev/null || true)
 	fi
 	if [[ ${#legacy_refs[@]} -gt 0 ]]; then
 		printf 'legacy vowifi-go module references found in Go module/source files:\n' >&2
@@ -103,12 +107,15 @@ forbidden_tracked_content_patterns() {
 }
 
 forbidden_tracked_content_check() {
-	local pattern status
+	local pattern status line
 	local refs=()
 
 	status=0
 	while IFS= read -r pattern; do
-		mapfile -t refs < <(git_grep_tracked_fixed "$pattern")
+		refs=()
+		while IFS= read -r line; do
+			refs[${#refs[@]}]="$line"
+		done < <(git_grep_tracked_fixed "$pattern")
 		if [[ ${#refs[@]} -gt 0 ]]; then
 			if [[ "$status" == "0" ]]; then
 				printf 'forbidden strings found in tracked content:\n' >&2
@@ -125,7 +132,7 @@ forbidden_tracked_content_check() {
 }
 
 hygiene_check() {
-	local email_regex legacy_base legacy_module local_path_regex status
+	local email_regex legacy_base legacy_module local_path_regex status line
 	local email_refs=()
 	local legacy_refs=()
 	local local_replace_refs=()
@@ -139,28 +146,36 @@ hygiene_check() {
 
 	forbidden_tracked_content_check || status=1
 
-	mapfile -t legacy_refs < <(git_grep_tracked_fixed "$legacy_module")
+	while IFS= read -r line; do
+		legacy_refs[${#legacy_refs[@]}]="$line"
+	done < <(git_grep_tracked_fixed "$legacy_module")
 	if [[ ${#legacy_refs[@]} -gt 0 ]]; then
 		printf 'legacy vowifi-go module references found in tracked content:\n' >&2
 		printf '  %s\n' "${legacy_refs[@]}" >&2
 		status=1
 	fi
 
-	mapfile -t local_path_refs < <(git_grep_tracked_regex "$local_path_regex")
+	while IFS= read -r line; do
+		local_path_refs[${#local_path_refs[@]}]="$line"
+	done < <(git_grep_tracked_regex "$local_path_regex")
 	if [[ ${#local_path_refs[@]} -gt 0 ]]; then
 		printf 'possible local home path references found in tracked content:\n' >&2
 		printf '  %s\n' "${local_path_refs[@]}" >&2
 		status=1
 	fi
 
-	mapfile -t local_replace_refs < <(git_grep_tracked_regex 'replace[[:space:]].*=>[[:space:]]*(\.{1,2}/|/|~)')
+	while IFS= read -r line; do
+		local_replace_refs[${#local_replace_refs[@]}]="$line"
+	done < <(git_grep_tracked_regex 'replace[[:space:]].*=>[[:space:]]*(\.{1,2}/|/|~)')
 	if [[ ${#local_replace_refs[@]} -gt 0 ]]; then
 		printf 'local filesystem replace directives found in tracked content:\n' >&2
 		printf '  %s\n' "${local_replace_refs[@]}" >&2
 		status=1
 	fi
 
-	mapfile -t email_refs < <(git_grep_tracked_regex "$email_regex")
+	while IFS= read -r line; do
+		email_refs[${#email_refs[@]}]="$line"
+	done < <(git_grep_tracked_regex "$email_regex")
 	if [[ ${#email_refs[@]} -gt 0 ]]; then
 		printf 'possible personal email references found in tracked content:\n' >&2
 		printf '  %s\n' "${email_refs[@]}" >&2
@@ -222,7 +237,11 @@ version_check() {
 }
 
 fmt_check() {
-	mapfile -d '' files < <(find . -name '*.go' -not -path './.git/*' -print0)
+	local file unformatted
+	local files=()
+	while IFS= read -r -d '' file; do
+		files[${#files[@]}]="$file"
+	done < <(find . -name '*.go' -not -path './.git/*' -print0)
 	if [[ ${#files[@]} -eq 0 ]]; then
 		printf '\n==> no Go files found for gofmt check\n'
 		return
@@ -258,7 +277,7 @@ smoke() {
 }
 
 compat_selftest() {
-	GO_BIN="$GO_BIN" "$ROOT/scripts/compat-vohive-selftest.sh"
+	GO_BIN="$GO_BIN" bash "$ROOT/scripts/compat-vohive-selftest.sh"
 }
 
 test_all() {

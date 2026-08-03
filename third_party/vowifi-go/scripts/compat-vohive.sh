@@ -60,7 +60,7 @@ find_local_go_module_refs() {
 }
 
 verify_local_module() {
-	local module_path
+	local module_path line
 	local local_legacy_refs=()
 
 	if ! module_path="$(
@@ -77,7 +77,9 @@ verify_local_module() {
 	printf '\n==> verified local vowifi-go module path: %s\n' "$module_path"
 
 	if [[ "$LEGACY_MODULE" != "$VOWIFI_MODULE" ]]; then
-		mapfile -t local_legacy_refs < <(find_local_go_module_refs "$LEGACY_MODULE")
+		while IFS= read -r line; do
+			local_legacy_refs[${#local_legacy_refs[@]}]="$line"
+		done < <(find_local_go_module_refs "$LEGACY_MODULE")
 		if [[ ${#local_legacy_refs[@]} -gt 0 ]]; then
 			printf 'legacy vowifi-go module references found in local Go module/source files:\n' >&2
 			printf '  %s\n' "${local_legacy_refs[@]}" >&2
@@ -88,11 +90,14 @@ verify_local_module() {
 }
 
 verify_rewritten_modules() {
+	local line
 	local remaining_legacy=()
 	local current_refs=()
 
 	if [[ "$LEGACY_MODULE" != "$VOWIFI_MODULE" ]]; then
-		mapfile -t remaining_legacy < <(find_module_refs "$LEGACY_MODULE")
+		while IFS= read -r line; do
+			remaining_legacy[${#remaining_legacy[@]}]="$line"
+		done < <(find_module_refs "$LEGACY_MODULE")
 		if [[ ${#remaining_legacy[@]} -gt 0 ]]; then
 			printf 'legacy vowifi-go module references remain after rewrite:\n' >&2
 			printf '  %s\n' "${remaining_legacy[@]}" >&2
@@ -100,7 +105,9 @@ verify_rewritten_modules() {
 		fi
 	fi
 
-	mapfile -t current_refs < <(find_module_refs "$VOWIFI_MODULE")
+	while IFS= read -r line; do
+		current_refs[${#current_refs[@]}]="$line"
+	done < <(find_module_refs "$VOWIFI_MODULE")
 	if [[ ${#current_refs[@]} -eq 0 ]]; then
 		printf 'temporary VoHive copy does not reference %s after module rewrite\n' "$VOWIFI_MODULE" >&2
 		return 1
@@ -205,7 +212,10 @@ ensure_vohive_embed_assets
 
 verify_local_module
 
-mapfile -t legacy_files < <(grep -RIl --exclude-dir=.git -- "$LEGACY_MODULE" . 2>/dev/null || true)
+legacy_files=()
+while IFS= read -r line; do
+	legacy_files[${#legacy_files[@]}]="$line"
+done < <(grep -RIl --exclude-dir=.git -- "$LEGACY_MODULE" . 2>/dev/null || true)
 if [[ ${#legacy_files[@]} -gt 0 ]]; then
 	printf '\n==> rewriting legacy vowifi-go imports in temporary VoHive copy\n'
 	LEGACY_MODULE="$LEGACY_MODULE" VOWIFI_MODULE="$VOWIFI_MODULE" \
