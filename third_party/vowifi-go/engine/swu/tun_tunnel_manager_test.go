@@ -137,6 +137,17 @@ func TestTUNTunnelManagerResultTracksPumpDrivenChildSARekey(t *testing.T) {
 	}
 }
 
+func TestTUNPacketTunnelSessionForwardsIKELivenessProbe(t *testing.T) {
+	base := &tunManagerPacketSession{}
+	session := &TUNPacketTunnelSession{base: base}
+	if err := session.ProbeIKELiveness(context.Background()); err != nil {
+		t.Fatalf("ProbeIKELiveness() error = %v", err)
+	}
+	if base.probeCalls != 1 {
+		t.Fatalf("probe calls=%d", base.probeCalls)
+	}
+}
+
 func TestTUNTunnelManagerRejectsNonPacketSession(t *testing.T) {
 	plain := &tunManagerPlainSession{result: TunnelResult{Ready: true, IKEEstablished: true, IPsecEstablished: true}}
 	manager := NewTUNTunnelManager(TUNTunnelManagerConfig{
@@ -379,6 +390,7 @@ type tunManagerPacketSession struct {
 	rekeyResult TunnelResult
 	rekeyErr    error
 	rekeyCalls  int
+	probeCalls  int
 	closeMu     sync.Mutex
 }
 
@@ -435,6 +447,11 @@ func (s *tunManagerPacketSession) ReceiveESPPacket(ctx context.Context, packet [
 
 func (s *tunManagerPacketSession) PacketStats() PacketTunnelStats {
 	return PacketTunnelStats{}
+}
+
+func (s *tunManagerPacketSession) ProbeIKELiveness(context.Context) error {
+	s.probeCalls++
+	return nil
 }
 
 func (s *tunManagerPacketSession) RekeyChildSA(ctx context.Context) (TunnelResult, error) {

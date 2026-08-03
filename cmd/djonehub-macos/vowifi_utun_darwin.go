@@ -124,6 +124,9 @@ func (d *macUTUNDevice) ReadInnerPacket(ctx context.Context) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read utun packet: %w", err)
 		}
+		if family == unix.AF_INET && metadata.Protocol == 2 {
+			continue
+		}
 		d.readLog.Do(func() {
 			log.Printf("VoWiFi first utun packet: utun_read_len=%d stripped_len=%d inner_version=%d inner_total_length=%d inner_src=%s inner_dst=%s inner_protocol=%d inner_src_port=%d inner_dst_port=%d transport_length=%d transport_checksum=%s",
 				n, len(packet), metadata.Version, metadata.TotalLength, metadata.Source, metadata.Destination, metadata.Protocol,

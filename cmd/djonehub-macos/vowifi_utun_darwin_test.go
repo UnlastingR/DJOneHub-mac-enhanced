@@ -58,6 +58,43 @@ func TestMacUTUNStripsAndRestoresAddressFamilyHeader(t *testing.T) {
 	}
 }
 
+func TestMacUTUNSkipsIGMPControlPacket(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[1])
+	device, err := newMacUTUNDeviceFromFD(fds[0], "utun999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close(context.Background())
+
+	udpPacket := testMacUTUNIPv4Packet()
+	igmpPacket := append([]byte(nil), udpPacket...)
+	igmpPacket[9] = 2
+	copy(igmpPacket[16:20], net.IPv4(224, 0, 0, 22).To4())
+	binary.BigEndian.PutUint16(igmpPacket[10:12], 0)
+	binary.BigEndian.PutUint16(igmpPacket[10:12], macIPv4HeaderChecksum(igmpPacket[:20]))
+	for _, packet := range [][]byte{igmpPacket, udpPacket} {
+		wire := make([]byte, 4+len(packet))
+		binary.BigEndian.PutUint32(wire[:4], unix.AF_INET)
+		copy(wire[4:], packet)
+		if _, err := unix.Write(fds[1], wire); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	read, err := device.ReadInnerPacket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read, udpPacket) {
+		t.Fatalf("read=%x want UDP packet=%x", read, udpPacket)
+	}
+}
+
 func testMacUTUNIPv4Packet() []byte {
 	packet := make([]byte, 28)
 	packet[0] = 0x45

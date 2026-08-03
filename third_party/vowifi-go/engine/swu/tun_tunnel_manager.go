@@ -59,6 +59,7 @@ type TUNPacketTunnelSession struct {
 var _ TunnelManager = (*TUNTunnelManager)(nil)
 var _ TunnelSession = (*TUNPacketTunnelSession)(nil)
 var _ interface{ PacketStats() PacketTunnelStats } = (*TUNPacketTunnelSession)(nil)
+var _ IKELivenessProber = (*TUNPacketTunnelSession)(nil)
 var _ ChildSARekeyScheduler = (*TUNPacketTunnelSession)(nil)
 
 func NewTUNTunnelManager(cfg TUNTunnelManagerConfig) *TUNTunnelManager {
@@ -306,6 +307,24 @@ func (s *TUNPacketTunnelSession) PacketStats() PacketTunnelStats {
 		return PacketTunnelStats{}
 	}
 	return base.PacketStats()
+}
+
+func (s *TUNPacketTunnelSession) ProbeIKELiveness(ctx context.Context) error {
+	if s == nil {
+		return ErrInvalidTUNTunnelManager
+	}
+	s.mu.Lock()
+	closed := s.closed
+	base := s.base
+	s.mu.Unlock()
+	if closed {
+		return ErrPacketTunnelClosed
+	}
+	prober, ok := base.(IKELivenessProber)
+	if !ok {
+		return fmt.Errorf("%w: base session cannot probe IKE liveness", ErrInvalidTUNTunnelManager)
+	}
+	return prober.ProbeIKELiveness(ctx)
 }
 
 func (s *TUNPacketTunnelSession) RekeyChildSA(ctx context.Context) (TunnelResult, error) {
