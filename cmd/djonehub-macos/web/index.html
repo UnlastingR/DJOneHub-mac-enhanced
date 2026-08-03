@@ -10,7 +10,7 @@
       if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="/style.css?v=20260729-gps-ui">
+  <link rel="stylesheet" href="/style.css?v=20260803-vowifi">
 </head>
 <body>
   <header class="app-header">
@@ -91,6 +91,7 @@
 
     <nav class="task-nav" aria-label="功能导航">
       <button class="tab active" data-view="sms"><span>短信</span><small>收件箱</small></button>
+      <button class="tab" data-view="vowifi"><span>VoWiFi</span><small>IMS</small></button>
       <button class="tab" data-view="esim"><span>eSIM/卡片</span><small>Profile</small></button>
       <button class="tab" data-view="network"><span>网络</span><small>4G USB</small></button>
       <button class="tab" data-view="gps"><span>定位</span><small>GNSS</small></button>
@@ -113,6 +114,40 @@
       </div>
       <p id="sms-status" class="inline-status">尚未读取短信</p>
       <div id="sms-list" class="list empty">暂无短信</div>
+    </section>
+
+    <section id="vowifi" class="view">
+      <div class="view-intro"><div><span class="section-kicker">IMS OVER WI-FI</span><h2>VoWiFi</h2></div><p id="vowifi-route-label">英国节点 · Vodafone 234/15</p></div>
+      <div class="section-heading">
+        <h2>运行状态</h2>
+        <div class="heading-actions">
+          <button id="vowifi-check" class="secondary" type="button">重新检查</button>
+          <button id="vowifi-stop" class="secondary danger" type="button" disabled>停止</button>
+          <button id="vowifi-start" type="button">启动 VoWiFi</button>
+        </div>
+      </div>
+      <p id="vowifi-status" class="inline-status vowifi-state" data-phase="stopped">VoWiFi 未启动</p>
+      <div id="vowifi-runtime" class="diagnostic-grid"></div>
+
+      <div class="section-heading compact-heading">
+        <h2>启动检查</h2>
+      </div>
+      <div id="vowifi-checks" class="list empty">尚未检查</div>
+
+      <details class="fold-panel vowifi-settings" open>
+        <summary><span>连接配置</span><small>本机保存</small></summary>
+        <form id="vowifi-settings-form" class="vowifi-settings-grid">
+          <label><span>SOCKS5</span><input id="vowifi-proxy-address" spellcheck="false" required></label>
+          <label><span>Clash 策略节点</span><input id="vowifi-proxy-node" spellcheck="false" required></label>
+          <label><span>MCC</span><input id="vowifi-mcc" inputmode="numeric" maxlength="3" required></label>
+          <label><span>MNC</span><input id="vowifi-mnc" inputmode="numeric" maxlength="3" required></label>
+          <label class="wide"><span>ePDG</span><input id="vowifi-epdg" spellcheck="false" required></label>
+          <label class="wide"><span>Clash Controller</span><input id="vowifi-clash-controller" spellcheck="false" required></label>
+          <label class="wide"><span>Clash API 密钥</span><input id="vowifi-clash-secret" type="password" autocomplete="off" spellcheck="false"></label>
+          <label class="vowifi-auto-start"><input id="vowifi-auto-start" type="checkbox"><span>随 DJOneHub 自动启动</span></label>
+          <button id="vowifi-save" class="secondary" type="submit">保存配置</button>
+        </form>
+      </details>
     </section>
 
     <section id="gps" class="view">
@@ -218,6 +253,6 @@
     </form>
   </div>
   <div id="notice" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=20260803-profile-apns"></script>
+  <script src="/app.js?v=20260803-vowifi"></script>
 </body>
 </html>

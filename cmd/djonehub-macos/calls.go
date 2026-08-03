@@ -105,6 +105,9 @@ func (a *app) pollCallOnce() error {
 	if a.demo {
 		return nil
 	}
+	if a.voWiFiController().BlocksModem() {
+		return nil
+	}
 	if a.modem == nil && a.currentUSBDevice() == nil {
 		a.setCallPollStatus(fmt.Errorf("DJI USB device is not connected"))
 		return nil

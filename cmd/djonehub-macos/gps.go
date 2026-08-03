@@ -65,6 +65,9 @@ func (a *app) readGPSLocation() (*gpsFix, error) {
 }
 
 func (a *app) refreshGPSOnce() (*gpsFix, error) {
+	if a.voWiFiController().BlocksModem() {
+		return nil, fmt.Errorf("VoWiFi 运行时定位轮询已暂停")
+	}
 	fix, err := a.readGPSLocation()
 	a.setGPSResult(fix, err)
 	return fix, err

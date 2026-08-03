@@ -319,6 +319,9 @@ func (a *app) startProfileAPNGuard(ctx context.Context) {
 }
 
 func (a *app) restoreSelectedProfileAPN() error {
+	if a.voWiFiController().BlocksModem() {
+		return nil
+	}
 	iccid, err := a.activeModuleICCID()
 	if err != nil || iccid == "" {
 		return err

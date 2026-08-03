@@ -8,6 +8,8 @@ replace github.com/damonto/uicc-go => ./third_party/uicc-go
 
 replace github.com/iniwex5/quectel-qmi-go => ./third_party/quectel-qmi-go
 
+replace github.com/jane-rui/vowifi-go => ./third_party/vowifi-go
+
 replace github.com/lestrrat-go/strftime => ./third_party/strftime
 
 replace github.com/pkg/errors => ./third_party/pkg-errors
@@ -22,6 +24,7 @@ require (
 	github.com/damonto/euicc-go v1.1.3-0.20260628013808-8d873a2dfc98
 	github.com/damonto/uicc-go v0.0.0-20260629073618-7ddada6bb13e
 	github.com/iniwex5/quectel-qmi-go v0.6.0
+	github.com/jane-rui/vowifi-go v0.0.0-20260710061658-55bd31948719
 	github.com/lestrrat-go/file-rotatelogs v2.4.0+incompatible
 	github.com/spf13/viper v1.21.0
 	github.com/warthog618/sms v0.3.0
@@ -34,10 +37,21 @@ require (
 
 require (
 	github.com/creack/goselect v0.1.2 // indirect
+	github.com/emiago/sipgo v1.4.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
+	github.com/gobwas/httphead v0.1.0 // indirect
+	github.com/gobwas/pool v0.2.1 // indirect
+	github.com/gobwas/ws v1.4.0 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/lestrrat-go/strftime v1.2.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
+	github.com/pion/logging v0.2.4 // indirect
+	github.com/pion/randutil v0.1.0 // indirect
+	github.com/pion/rtcp v1.2.16 // indirect
+	github.com/pion/rtp v1.10.2 // indirect
+	github.com/pion/srtp/v3 v3.0.12 // indirect
+	github.com/pion/transport/v4 v4.0.2 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/sagikazarmark/locafero v0.11.0 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect

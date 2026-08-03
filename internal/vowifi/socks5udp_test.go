@@ -1,0 +1,64 @@
+package vowifi
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestSOCKS5UDPDatagramDomainRoundTrip(t *testing.T) {
+	payload := []byte{0, 0, 0, 0, 1, 2, 3, 4}
+	wire, err := encodeSOCKS5UDPDatagram("epdg.epc.mnc015.mcc234.pub.3gppnetwork.org:4500", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire) < len(payload)+8 || wire[3] != socksAddressDomain {
+		t.Fatalf("unexpected SOCKS5 UDP wire: % X", wire)
+	}
+	decoded, err := decodeSOCKS5UDPDatagram(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded, payload) {
+		t.Fatalf("decoded=% X want=% X", decoded, payload)
+	}
+}
+
+func TestSOCKS5UDPDatagramRejectsFragments(t *testing.T) {
+	if _, err := decodeSOCKS5UDPDatagram([]byte{0, 0, 1, 1, 127, 0, 0, 1, 0, 53}); err == nil {
+		t.Fatal("fragmented datagram was accepted")
+	}
+}
+
+func TestIKEUsesNonESPMarkerOnlyOnNATTPort(t *testing.T) {
+	if !ikeUsesNonESPMarker("epdg.example:4500") {
+		t.Fatal("expected non-ESP marker on UDP 4500")
+	}
+	if ikeUsesNonESPMarker("epdg.example:500") {
+		t.Fatal("did not expect non-ESP marker on UDP 500")
+	}
+}
+
+func TestEnableNATTraversalSwitchesTargetAndMarker(t *testing.T) {
+	dataplane := &SOCKS5UDPDataplane{target: "epdg.example:500"}
+	if err := dataplane.EnableNATTraversal(); err != nil {
+		t.Fatal(err)
+	}
+	target, marker := dataplane.ikeEndpoint()
+	if target != "epdg.example:4500" || !marker {
+		t.Fatalf("endpoint=%q marker=%t", target, marker)
+	}
+	if err := dataplane.EnableNATTraversal(); err != nil {
+		t.Fatalf("second transition: %v", err)
+	}
+}
+
+func TestEnableNATTraversalPreservesIPv6Host(t *testing.T) {
+	dataplane := &SOCKS5UDPDataplane{target: "[2001:db8::1]:500"}
+	if err := dataplane.EnableNATTraversal(); err != nil {
+		t.Fatal(err)
+	}
+	target, marker := dataplane.ikeEndpoint()
+	if target != "[2001:db8::1]:4500" || !marker {
+		t.Fatalf("endpoint=%q marker=%t", target, marker)
+	}
+}

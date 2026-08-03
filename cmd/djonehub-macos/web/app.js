@@ -10,6 +10,10 @@ let lastActiveCallID = null;
 let cellularPolicyBusy = false;
 let gpsRefreshTimer = null;
 let gpsRefreshInFlight = false;
+let voWiFiPollTimer = null;
+let voWiFiStatusInFlight = false;
+let voWiFiSettingsLoaded = false;
+let voWiFiPhase = "stopped";
 
 function setThemePreference(theme) {
   if (theme === "light" || theme === "dark") {
@@ -840,6 +844,146 @@ function diagnosticCard(label, value, detail = "") {
   return card;
 }
 
+const voWiFiPhaseLabels = {
+  stopped: "未启动",
+  starting: "正在启动",
+  ready: "已注册",
+  stopping: "正在停止",
+  error: "启动失败",
+};
+
+function renderVoWiFiSettings(settings) {
+  $("#vowifi-proxy-address").value = settings.proxy_address || "";
+  $("#vowifi-proxy-node").value = settings.proxy_node || "";
+  $("#vowifi-mcc").value = settings.mcc || "";
+  $("#vowifi-mnc").value = settings.mnc || "";
+  $("#vowifi-epdg").value = settings.epdg || "";
+  $("#vowifi-clash-controller").value = settings.clash_controller || "";
+  $("#vowifi-clash-secret").value = "";
+  $("#vowifi-clash-secret").placeholder = settings.clash_secret_set ? "已配置（留空保持不变）" : "请输入 API 访问密钥";
+  $("#vowifi-auto-start").checked = Boolean(settings.auto_start);
+  $("#vowifi-route-label").textContent = `${settings.proxy_node || "英国节点"} · ${settings.mcc || "---"}/${settings.mnc || "--"}`;
+  voWiFiSettingsLoaded = true;
+}
+
+function voWiFiSettingsPayload() {
+  return {
+    proxy_address: $("#vowifi-proxy-address").value.trim(),
+    proxy_node: $("#vowifi-proxy-node").value.trim(),
+    mcc: $("#vowifi-mcc").value.trim(),
+    mnc: $("#vowifi-mnc").value.trim(),
+    epdg: $("#vowifi-epdg").value.trim(),
+    clash_controller: $("#vowifi-clash-controller").value.trim(),
+    clash_secret: $("#vowifi-clash-secret").value.trim(),
+    auto_start: $("#vowifi-auto-start").checked,
+  };
+}
+
+async function saveVoWiFiSettings(showNotice = true) {
+  const settings = await api("/api/vowifi/settings", {
+    method: "PUT",
+    body: JSON.stringify(voWiFiSettingsPayload()),
+  });
+  renderVoWiFiSettings(settings);
+  if (showNotice) notice("VoWiFi 配置已保存");
+  return settings;
+}
+
+function renderVoWiFiStatus(status) {
+  const phase = status?.phase || "stopped";
+  voWiFiPhase = phase;
+  const state = $("#vowifi-status");
+  state.dataset.phase = phase;
+  const label = voWiFiPhaseLabels[phase] || phase;
+  const error = status?.error ? ` · ${status.error}` : "";
+  state.textContent = `${label} · ${status?.detail || ""}${error}`;
+  $("#vowifi-start").disabled = ["starting", "ready", "stopping"].includes(phase);
+  $("#vowifi-stop").disabled = !["starting", "ready", "stopping"].includes(phase) && !status?.radio_off;
+  $("#vowifi-check").disabled = ["starting", "ready", "stopping"].includes(phase);
+  document.querySelectorAll("#vowifi-settings-form input, #vowifi-settings-form button").forEach((control) => {
+    control.disabled = ["starting", "ready", "stopping"].includes(phase);
+  });
+  $("#vowifi-runtime").replaceChildren(
+    diagnosticCard("ePDG", status?.epdg || "--", status?.proxy_node || ""),
+    diagnosticCard("P-CSCF", status?.pcscf || "--", status?.ims_ready ? "IMS 已注册" : "IMS 未注册"),
+    diagnosticCard("隧道地址", status?.inner_ip || "--", (status?.dns_servers || []).join(" · ")),
+    diagnosticCard("模块射频", status?.radio_off ? "已关闭" : "正常", status?.radio_off ? "CFUN=4" : "CFUN=1"),
+    diagnosticCard("IKE/IPsec", status?.tunnel_ready ? "已建立" : "未建立", status?.tunnel_ready ? "用户态 ESP" : ""),
+    diagnosticCard("IMS 短信发送", status?.sms_ready ? "可用" : "不可用", status?.imsi || ""),
+  );
+}
+
+function renderVoWiFiReadiness(result) {
+  const list = $("#vowifi-checks");
+  const checks = Array.isArray(result?.checks) ? result.checks : [];
+  if (!checks.length) {
+    list.className = "list empty";
+    list.textContent = "未返回检查结果";
+    return;
+  }
+  list.className = "list";
+  list.replaceChildren(...checks.map((check) => {
+    const row = document.createElement("article");
+    row.className = `item check-item ${check.ok ? "ok" : "bad"}`;
+    const name = document.createElement("strong");
+    name.textContent = check.label || check.id;
+    const detail = document.createElement("p");
+    detail.textContent = check.detail || "";
+    const state = document.createElement("small");
+    state.textContent = check.ok ? "通过" : (check.required ? "未通过" : "可选");
+    row.append(name, detail, state);
+    return row;
+  }));
+}
+
+async function loadVoWiFiStatus() {
+  if (voWiFiStatusInFlight) return;
+  voWiFiStatusInFlight = true;
+  try {
+    renderVoWiFiStatus(await api("/api/vowifi/status"));
+  } catch (error) {
+    renderVoWiFiStatus({ phase: "error", detail: "状态读取失败", error: error.message });
+  } finally {
+    voWiFiStatusInFlight = false;
+  }
+}
+
+async function checkVoWiFiReadiness() {
+  if (["starting", "ready", "stopping"].includes(voWiFiPhase)) return null;
+  const button = $("#vowifi-check");
+  button.disabled = true;
+  $("#vowifi-checks").className = "list empty";
+  $("#vowifi-checks").textContent = "正在检查 SIM、SOCKS5、DNS、Clash 与 4G 策略...";
+  try {
+    const result = await api("/api/vowifi/readiness");
+    renderVoWiFiSettings(result.settings || voWiFiSettingsPayload());
+    renderVoWiFiReadiness(result);
+    return result;
+  } catch (error) {
+    $("#vowifi-checks").textContent = error.message;
+    notice(error.message);
+    return null;
+  } finally {
+    button.disabled = ["starting", "ready", "stopping"].includes(voWiFiPhase);
+  }
+}
+
+async function loadVoWiFiView() {
+  try {
+    if (!voWiFiSettingsLoaded) renderVoWiFiSettings(await api("/api/vowifi/settings"));
+    await loadVoWiFiStatus();
+    if (!document.querySelectorAll("#vowifi-checks .item").length) await checkVoWiFiReadiness();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+function setVoWiFiPolling(enabled) {
+  if (voWiFiPollTimer) clearInterval(voWiFiPollTimer);
+  voWiFiPollTimer = null;
+  if (enabled) voWiFiPollTimer = setInterval(loadVoWiFiStatus, 2000);
+}
+
 function renderNetworkCheck(label, result) {
   const list = $("#network-checks");
   list.className = "list";
@@ -1356,6 +1500,12 @@ document.querySelectorAll(".tab").forEach((tab) => {
     if (tab.dataset.view === "esim") loadESIM();
     else setESIMHealthPolling(false);
     if (tab.dataset.view === "network") loadNetwork();
+    if (tab.dataset.view === "vowifi") {
+      void loadVoWiFiView();
+      setVoWiFiPolling(true);
+    } else {
+      setVoWiFiPolling(false);
+    }
     if (tab.dataset.view === "gps") {
       void loadGPS();
       setGPSPolling(true);
@@ -1407,6 +1557,70 @@ $("#send-form").addEventListener("submit", async (event) => {
   } finally {
     button.disabled = false;
     button.textContent = originalLabel;
+  }
+});
+
+$("#vowifi-settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#vowifi-save");
+  button.disabled = true;
+  try {
+    await saveVoWiFiSettings();
+    await checkVoWiFiReadiness();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    await loadVoWiFiStatus();
+  }
+});
+
+$("#vowifi-check").addEventListener("click", async () => {
+  try {
+    await saveVoWiFiSettings(false);
+    await checkVoWiFiReadiness();
+  } catch (error) {
+    notice(error.message);
+  }
+});
+
+$("#vowifi-start").addEventListener("click", async () => {
+  const button = $("#vowifi-start");
+  button.disabled = true;
+  try {
+    await saveVoWiFiSettings(false);
+    const readiness = await checkVoWiFiReadiness();
+    if (!readiness?.ready) {
+      notice("VoWiFi 启动检查未全部通过");
+      return;
+    }
+    const confirmed = await showModal({
+      title: "启动 VoWiFi",
+      message: "模块蜂窝射频将切换到 CFUN=4；ePDG 和 IMS 只走已配置的英国节点。",
+      confirmLabel: "继续启动",
+    });
+    if (!confirmed) return;
+    renderVoWiFiStatus(await api("/api/vowifi/start", { method: "POST" }));
+    setVoWiFiPolling(true);
+    notice("请确认 macOS 管理员授权框");
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    await loadVoWiFiStatus();
+  }
+});
+
+$("#vowifi-stop").addEventListener("click", async () => {
+  const button = $("#vowifi-stop");
+  button.disabled = true;
+  try {
+    renderVoWiFiStatus(await api("/api/vowifi/stop", { method: "POST" }));
+    notice("VoWiFi 已停止，模块射频已恢复");
+    await Promise.all([loadStatus(), loadSMS()]);
+  } catch (error) {
+    notice(error.message);
+    await loadVoWiFiStatus();
+  } finally {
+    await loadVoWiFiStatus();
   }
 });
 

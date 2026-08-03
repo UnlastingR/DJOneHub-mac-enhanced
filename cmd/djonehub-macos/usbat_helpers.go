@@ -13,6 +13,14 @@ func atResponseIsError(resp string) bool {
 // A probe must receive OK. ERROR merely proves that a bulk interface accepted
 // bytes; it is not the modem's AT channel (the QMI interface can do that).
 func atProbeSucceeded(resp string) bool {
-	normalized := strings.ReplaceAll(strings.TrimSpace(resp), "\r\n", "\n")
-	return normalized == "OK" || strings.HasSuffix(normalized, "\nOK")
+	if atResponseIsError(resp) {
+		return false
+	}
+	normalized := strings.ReplaceAll(resp, "\r\n", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if strings.TrimSpace(line) == "OK" {
+			return true
+		}
+	}
+	return false
 }

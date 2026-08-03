@@ -143,7 +143,7 @@ button:active:not(:disabled) { transform: translateY(1px); }
 .call-history-panel .list { margin: 0 16px 12px; }
 .call-history-item p { color: #b45309; }
 
-.task-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin: 26px 0 20px; padding: 5px; border: 1px solid #d9dee6; border-radius: 8px; background: #fff; }
+.task-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin: 26px 0 20px; padding: 5px; border: 1px solid #d9dee6; border-radius: 8px; background: #fff; }
 .tab { min-height: 56px; padding: 7px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #718096; text-align: left; }
 .tab span { display: block; color: inherit; font-size: 14px; font-weight: 700; }
 .tab small { display: block; margin-top: 3px; color: #8b97a8; font-size: 11px; font-weight: 500; }
@@ -216,6 +216,23 @@ input:focus { border-color: #6698ed; box-shadow: 0 0 0 3px rgba(77, 130, 232, .1
 .profile-apn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .check-item.ok small { color: #16833a; }
 .check-item.bad small { color: #c13d4c; }
+
+.vowifi-state { display: inline-flex; align-items: center; min-height: 36px; margin: 0 0 14px; padding: 7px 11px; border: 1px solid var(--border); border-left-width: 3px; border-radius: 6px; background: var(--surface-muted); color: var(--text-strong); font-weight: 600; }
+.vowifi-state[data-phase="ready"] { border-color: #4b9b68; background: var(--green-soft); color: #16743b; }
+.vowifi-state[data-phase="starting"], .vowifi-state[data-phase="stopping"] { border-color: #4f83e7; background: var(--blue-soft); color: #285fae; }
+.vowifi-state[data-phase="error"] { border-color: #c13d4c; background: color-mix(in srgb, var(--surface) 90%, #dc2626 10%); color: #b42336; }
+.vowifi-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; padding: 15px; }
+.vowifi-settings-grid label { min-width: 0; }
+.vowifi-settings-grid label > span { display: block; margin-bottom: 6px; color: var(--text-muted); font-size: 12px; font-weight: 650; }
+.vowifi-settings-grid .wide { grid-column: 1 / -1; }
+.vowifi-auto-start { display: flex; align-items: center; gap: 9px; min-height: 40px; }
+.vowifi-auto-start input { width: 17px; min-height: 17px; height: 17px; margin: 0; accent-color: #2563eb; }
+.vowifi-auto-start > span { margin: 0; }
+.vowifi-settings-grid > button { justify-self: end; }
+#vowifi-checks { border-top: 0; }
+#vowifi-checks .item { margin-bottom: 7px; padding: 12px 13px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+#vowifi-checks .item.ok { box-shadow: inset 3px 0 0 #35a763; }
+#vowifi-checks .item.bad { box-shadow: inset 3px 0 0 #c13d4c; }
 
 .fold-panel { margin-top: 14px; border: 1px solid #d9dee6; border-radius: 7px; background: #fff; overflow: hidden; }
 .fold-panel > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 49px; padding: 0 14px; color: #2d3c50; cursor: pointer; font-size: 14px; font-weight: 700; list-style: none; }
@@ -356,6 +373,9 @@ select { width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(-
   .profile-badge { text-align: left; }
   .esim-download-grid { grid-template-columns: 1fr; }
   .esim-download-grid button { grid-column: auto; justify-self: stretch; }
+  .vowifi-settings-grid { grid-template-columns: 1fr; }
+  .vowifi-settings-grid .wide { grid-column: auto; }
+  .vowifi-settings-grid > button { justify-self: stretch; }
 }
 @media (max-width: 420px) {
   .header-actions { display: grid; grid-template-columns: 1fr auto; }

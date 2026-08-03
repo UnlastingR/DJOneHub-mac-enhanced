@@ -141,6 +141,15 @@ type app struct {
 	networkPolicyPath   string
 
 	networkRepairMu sync.Mutex
+
+	voWiFiMu             sync.Mutex
+	voWiFiCheckMu        sync.Mutex
+	voWiFiAPDUMu         sync.Mutex
+	voWiFiSettings       voWiFiSettings
+	voWiFiSettingsLoaded bool
+	voWiFiSettingsPath   string
+	voWiFiRuntimeMu      sync.Mutex
+	voWiFiRuntime        *voWiFiRuntimeController
 }
 
 type usbInterfaceStatus struct {
@@ -223,6 +232,9 @@ type cellularPolicyStatus struct {
 }
 
 func main() {
+	if maybeRunVoWiFiHelper() {
+		return
+	}
 	var port string
 	var listen string
 	var demo bool
@@ -380,9 +392,34 @@ func serve(instance *app, listen string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer func() {
+		if instance.demo {
+			return
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if _, err := instance.voWiFiController().Stop(stopCtx); err != nil {
+			log.Printf("VoWiFi shutdown: %v", err)
+		}
+	}()
 	if !instance.demo {
 		go instance.startCellularPolicyGuard(ctx)
 		go instance.startProfileAPNGuard(ctx)
+		go func() {
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+			settings, err := instance.voWiFiSettingsSnapshot()
+			if err == nil && settings.AutoStart {
+				if _, startErr := instance.voWiFiController().Start(); startErr != nil {
+					log.Printf("VoWiFi auto-start: %v", startErr)
+				}
+			}
+		}()
 	}
 
 	if !instance.demo {
@@ -681,6 +718,9 @@ func (a *app) pollSMSOnce() error {
 	if a.demo || a.modem != nil {
 		return nil
 	}
+	if a.voWiFiController().BlocksModem() {
+		return nil
+	}
 	if err := a.ensureUSBAT(); err != nil {
 		a.setSMSPollStatus(err)
 		return err
@@ -806,6 +846,12 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/network/check-proxy", a.checkProxyRoute)
 	mux.HandleFunc("POST /api/network/usbnet", a.setUSBNetMode)
 	mux.HandleFunc("POST /api/network/reboot-module", a.rebootModule)
+	mux.HandleFunc("GET /api/vowifi/settings", a.getVoWiFiSettings)
+	mux.HandleFunc("PUT /api/vowifi/settings", a.saveVoWiFiSettings)
+	mux.HandleFunc("GET /api/vowifi/readiness", a.getVoWiFiReadiness)
+	mux.HandleFunc("GET /api/vowifi/status", a.getVoWiFiStatus)
+	mux.HandleFunc("POST /api/vowifi/start", a.startVoWiFi)
+	mux.HandleFunc("POST /api/vowifi/stop", a.stopVoWiFi)
 	mux.HandleFunc("GET /api/esim", a.esimOverview)
 	mux.HandleFunc("GET /api/esim/notes", a.listESIMNotes)
 	mux.HandleFunc("PUT /api/esim/notes", a.saveESIMNote)
@@ -1373,6 +1419,14 @@ func (a *app) sendSMS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"sent": true, "segments": 1})
 		return
 	}
+	if segments, handled, err := a.voWiFiController().SendSMS(r.Context(), body.Phone, body.Message); handled {
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"sent": true, "segments": segments, "transport": "vowifi"})
+		return
+	}
 	segments, err := a.sendTextSMS(body.Phone, body.Message)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -1447,6 +1501,10 @@ func smsSubmitOptions(message string) smscodec.SubmitOptions {
 }
 
 func (a *app) executeAT(w http.ResponseWriter, r *http.Request) {
+	if a.voWiFiController().BlocksModem() {
+		writeError(w, http.StatusConflict, "VoWiFi 运行期间 AT 调试已暂停")
+		return
+	}
 	var body struct {
 		Command string `json:"command"`
 	}
