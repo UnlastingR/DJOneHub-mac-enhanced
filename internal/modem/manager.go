@@ -84,6 +84,7 @@ type Manager struct {
 	firmware    string
 	iccid       string
 	imsi        string
+	phoneNumber string
 	operator    string
 	simInserted bool
 	signalDBM   int
@@ -888,7 +889,7 @@ func (m *Manager) RefreshDeviceInfo() {
 // collectDeviceInfo 采集设备信息 (IMEI, ICCID, IMSI, 运营商, 信号等)
 func (m *Manager) collectDeviceInfo() {
 	// 1. 无锁阶段：执行所有 AT 命令
-	var imei, firmware, iccid, imsi, operator, apn, networkMode, networkDuplex string
+	var imei, firmware, iccid, imsi, phoneNumber, operator, apn, networkMode, networkDuplex string
 	var simInserted bool
 	var regStatus, imsStatus int
 	var regStatusText, lac, cellID string
@@ -907,6 +908,9 @@ func (m *Manager) collectDeviceInfo() {
 	if simInserted {
 		if v, err := m.QueryIMSI(); err == nil {
 			imsi = v
+		}
+		if v, err := m.QueryMSISDN(); err == nil {
+			phoneNumber = v
 		}
 	}
 	if v, err := m.QueryICCID(); err == nil {
@@ -958,6 +962,7 @@ func (m *Manager) collectDeviceInfo() {
 	if imsi != "" {
 		m.imsi = imsi
 	}
+	m.phoneNumber = phoneNumber
 	if operator != "" {
 		m.operator = operator
 	}
@@ -1114,6 +1119,7 @@ type DeviceStatus struct {
 	Firmware        string           `json:"firmware"`
 	ICCID           string           `json:"iccid"`
 	IMSI            string           `json:"imsi"`
+	PhoneNumber     string           `json:"phone_number,omitempty"`
 	NativeSPN       string           `json:"native_spn,omitempty"`
 	NativeMCC       string           `json:"native_mcc,omitempty"`
 	NativeMNC       string           `json:"native_mnc,omitempty"`
@@ -1152,6 +1158,7 @@ func (m *Manager) GetFullStatus() DeviceStatus {
 		Firmware:      m.firmware,
 		ICCID:         m.iccid,
 		IMSI:          m.imsi,
+		PhoneNumber:   m.phoneNumber,
 		Operator:      m.operator,
 		SimInserted:   m.simInserted,
 		SignalDBM:     m.signalDBM,

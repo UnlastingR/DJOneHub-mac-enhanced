@@ -217,7 +217,7 @@ func (m *Manager) QueryMSISDN() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return parseCNUM(resp), nil
+	return ParseCNUM(resp), nil
 }
 
 // QueryUSBNetMode 查询 USBNET 模式

@@ -145,11 +145,22 @@ function showModal({ title, message = "", fields = [], confirmLabel = "确定", 
     label.className = "modal-field";
     const caption = document.createElement("span");
     caption.textContent = field.label;
-    const input = document.createElement("input");
+    const input = document.createElement(field.type === "select" ? "select" : "input");
     input.name = field.name;
-    input.value = field.value || "";
-    input.placeholder = field.placeholder || "";
-    input.autocomplete = "off";
+    if (field.type === "select") {
+      (field.options || []).forEach((option) => {
+        const item = document.createElement("option");
+        item.value = String(option.value);
+        item.textContent = option.label;
+        input.append(item);
+      });
+    } else {
+      input.type = field.type || "text";
+      input.placeholder = field.placeholder || "";
+      input.autocomplete = field.autocomplete || "off";
+      if (field.inputMode) input.inputMode = field.inputMode;
+    }
+    input.value = field.value ?? "";
     if (field.required) input.required = true;
     label.append(caption, input);
     return label;
@@ -166,7 +177,7 @@ function showModal({ title, message = "", fields = [], confirmLabel = "确定", 
 $("#modal-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const values = {};
-  event.currentTarget.querySelectorAll(".modal-fields input").forEach((input) => {
+  event.currentTarget.querySelectorAll(".modal-fields input, .modal-fields select").forEach((input) => {
     values[input.name] = input.value.trim();
   });
   closeModal(values);
@@ -225,6 +236,32 @@ function renderHardwareDetails(status) {
   panel.replaceChildren(title, detail, hint);
 }
 
+function renderCurrentPhoneNumber(value) {
+  const number = String(value || "").trim();
+  const output = $("#current-phone-number");
+  const toggle = $("#toggle-current-phone");
+  const copy = $("#copy-current-phone");
+  output.dataset.value = number;
+  output.textContent = number ? maskPhoneNumber(number) : "未读取";
+  toggle.textContent = "显示";
+  toggle.disabled = !number;
+  copy.disabled = !number;
+}
+
+$("#toggle-current-phone").addEventListener("click", () => {
+  const output = $("#current-phone-number");
+  const toggle = $("#toggle-current-phone");
+  const number = output.dataset.value || "";
+  const hidden = toggle.textContent === "显示";
+  output.textContent = hidden ? number : maskPhoneNumber(number);
+  toggle.textContent = hidden ? "隐藏" : "显示";
+});
+
+$("#copy-current-phone").addEventListener("click", () => {
+  const number = $("#current-phone-number").dataset.value || "";
+  if (number) void copyIdentifier(number, "当前号码");
+});
+
 function setValue(id, text, tone = "") {
   const el = $(id);
   el.textContent = text || "--";
@@ -263,6 +300,7 @@ function signalTone(dbm) {
 async function loadStatus() {
   try {
     const status = await api("/api/status");
+    renderCurrentPhoneNumber(status.phone_number);
     setValue("#operator", displayOperatorName(status.operator), status.operator ? "info" : "muted");
     setValue("#signal", status.signal_dbm ? `${status.signal_dbm} dBm` : "--", signalTone(status.signal_dbm));
     setValue("#network-mode", status.network_mode || status.reg_status_text || "--", status.network_mode ? "info" : "muted");
@@ -426,6 +464,173 @@ function profileDisplayName(profile) {
 
 function activeProfile(profiles) {
   return profiles.find((profile) => profile.state === 1) || null;
+}
+
+function profileAPNSettings(profileAPNs, iccid) {
+  const settings = profileAPNs?.[iccid] || {};
+  return {
+    selected_id: String(settings.selected_id || ""),
+    configs: Array.isArray(settings.configs) ? settings.configs : [],
+  };
+}
+
+function apnAuthLabel(value) {
+  return ({ 0: "无", 1: "PAP", 2: "CHAP", 3: "PAP/CHAP" })[Number(value)] || "无";
+}
+
+async function editProfileAPN(profile, existing = null) {
+  const values = await showModal({
+    title: existing ? "修改 APN" : "添加 APN",
+    message: `配置仅关联当前 Profile（ICCID 尾号 ${String(profile.iccid || "").slice(-4)}）。`,
+    confirmLabel: "保存",
+    fields: [
+      { name: "name", label: "名称", value: existing?.name || "", placeholder: "例如 Talkmobile PAYG", required: true },
+      { name: "apn", label: "APN", value: existing?.apn || "", placeholder: "例如 payg.talkmobile.co.uk", required: true },
+      { name: "username", label: "用户名", value: existing?.username || "" },
+      { name: "password", label: "密码", type: "password", value: existing?.password || "", autocomplete: "new-password" },
+      { name: "mmsc", label: "MMSC", value: existing?.mmsc || "", placeholder: "http://..." },
+      { name: "mms_proxy", label: "MMS Proxy", value: existing?.mms_proxy || "" },
+      { name: "mms_port", label: "MMS Port", value: existing?.mms_port || "", inputMode: "numeric" },
+      { name: "mcc", label: "MCC", value: existing?.mcc || "", inputMode: "numeric" },
+      { name: "mnc", label: "MNC", value: existing?.mnc || "", inputMode: "numeric" },
+      { name: "apn_type", label: "APN 类型", value: existing?.apn_type || "default,supl,mms" },
+      {
+        name: "pdp_type", label: "PDP 类型", type: "select", value: existing?.pdp_type || "IPV4V6",
+        options: [{ value: "IPV4V6", label: "IPv4 / IPv6" }, { value: "IP", label: "IPv4" }, { value: "IPV6", label: "IPv6" }],
+      },
+      {
+        name: "auth_type", label: "认证方式", type: "select", value: String(existing?.auth_type ?? 0),
+        options: [{ value: 0, label: "无" }, { value: 1, label: "PAP" }, { value: 2, label: "CHAP" }, { value: 3, label: "PAP / CHAP" }],
+      },
+    ],
+  });
+  if (!values) return;
+  try {
+    const saved = await api("/api/esim/apns", {
+      method: "PUT",
+      body: JSON.stringify({
+        iccid: profile.iccid,
+        config: { ...values, id: existing?.id || "", auth_type: Number(values.auth_type) },
+      }),
+    });
+    if (saved.settings?.selected_id === saved.config?.id) {
+      await api("/api/esim/apns/select", {
+        method: "POST",
+        body: JSON.stringify({ iccid: profile.iccid, id: saved.config.id }),
+      });
+    }
+    notice(existing ? "APN 已更新" : "APN 已添加");
+    await loadESIM();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+async function selectProfileAPN(profile, id, label) {
+  const active = profile.state === 1;
+  const confirmed = await showModal({
+    title: id ? "切换 APN" : "恢复模块默认 APN",
+    message: id
+      ? `将 ${profileDisplayName(profile)} 切换到 ${label}。`
+      : active
+        ? "将停止自动应用自定义 APN，并重启模块以恢复运营商默认配置。"
+        : "将该 Profile 设为使用模块默认 APN。",
+    confirmLabel: id ? "切换" : "恢复默认",
+  });
+  if (!confirmed) return;
+  try {
+    const result = await api("/api/esim/apns/select", {
+      method: "POST",
+      body: JSON.stringify({ iccid: profile.iccid, id }),
+    });
+    if (result.module_reboot_requested) {
+      notice("已恢复模块默认选择，正在等待模块重连");
+      setTimeout(loadESIM, 12000);
+      return;
+    }
+    notice(result.applied ? `已切换到 ${label}` : result.message || "APN 选择已保存");
+    await loadESIM();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+function renderProfileAPNs(profile, settings) {
+  const panel = document.createElement("section");
+  panel.className = "profile-apn-panel";
+  const heading = document.createElement("div");
+  heading.className = "profile-apn-heading";
+  const title = document.createElement("strong");
+  title.textContent = "APN 配置";
+  const add = document.createElement("button");
+  add.className = "secondary compact";
+  add.type = "button";
+  add.textContent = "添加 APN";
+  add.addEventListener("click", () => editProfileAPN(profile));
+  heading.append(title, add);
+
+  const list = document.createElement("div");
+  list.className = "profile-apn-list";
+  const makeRow = (config, isDefault = false) => {
+    const selected = isDefault ? settings.selected_id === "" : settings.selected_id === config.id;
+    const row = document.createElement("div");
+    row.className = `profile-apn-row ${selected ? "selected" : ""}`;
+    const description = document.createElement("div");
+    description.className = "profile-apn-description";
+    const name = document.createElement("strong");
+    name.textContent = isDefault ? "模块默认" : config.name;
+    const detail = document.createElement("small");
+    detail.textContent = isDefault
+      ? "运营商自动配置"
+      : [config.apn, config.pdp_type || "IPV4V6", apnAuthLabel(config.auth_type), config.apn_type].filter(Boolean).join(" · ");
+    description.append(name, detail);
+    const actions = document.createElement("div");
+    actions.className = "profile-apn-actions";
+    const use = document.createElement("button");
+    use.className = selected ? "secondary compact" : "compact";
+    use.type = "button";
+    use.textContent = selected ? "当前" : "使用";
+    use.disabled = selected;
+    use.addEventListener("click", () => selectProfileAPN(profile, isDefault ? "" : config.id, isDefault ? "模块默认" : config.name));
+    actions.append(use);
+    if (!isDefault) {
+      const edit = document.createElement("button");
+      edit.className = "secondary compact";
+      edit.type = "button";
+      edit.textContent = "修改";
+      edit.addEventListener("click", () => editProfileAPN(profile, config));
+      const remove = document.createElement("button");
+      remove.className = "secondary danger compact";
+      remove.type = "button";
+      remove.textContent = "删除";
+      remove.disabled = selected;
+      remove.addEventListener("click", async () => {
+        const confirmed = await showModal({
+          title: "删除 APN",
+          message: `确定删除 ${config.name} 吗？`,
+          confirmLabel: "删除",
+          danger: true,
+        });
+        if (!confirmed) return;
+        try {
+          await api("/api/esim/apns", {
+            method: "DELETE",
+            body: JSON.stringify({ iccid: profile.iccid, id: config.id }),
+          });
+          notice("APN 已删除");
+          await loadESIM();
+        } catch (error) {
+          notice(error.message);
+        }
+      });
+      actions.append(edit, remove);
+    }
+    row.append(description, actions);
+    return row;
+  };
+  list.append(makeRow({}, true), ...settings.configs.map((config) => makeRow(config)));
+  panel.append(heading, list);
+  return panel;
 }
 
 function maskIdentifier(value, keep = 4) {
@@ -905,8 +1110,15 @@ async function loadESIM() {
       setESIMHealthPolling(false);
       return;
     }
-    const notesResponse = await api("/api/esim/module-notes");
-    const notes = notesResponse.notes || {};
+    const [notesResponse, localNotesResponse, liveStatus, apnResponse] = await Promise.all([
+      api("/api/esim/module-notes"),
+      api("/api/esim/notes"),
+      api("/api/status"),
+      api("/api/esim/apns"),
+    ]);
+    const moduleNotes = notesResponse.notes || {};
+    const localNotes = localNotesResponse.notes || {};
+    const profileAPNs = apnResponse.profiles || {};
     const profiles = profileRows(overview);
     const eidRows = renderESIMEIDList(overview);
     const eidPanel = renderESIMEIDPanel(eidRows);
@@ -914,6 +1126,28 @@ async function loadESIM() {
     const profileCount = profiles.length;
     const eidCount = esimEIDRows(overview).length;
     const active = activeProfile(profiles);
+    const livePhone = active && liveStatus.iccid === active.iccid
+      ? String(liveStatus.phone_number || "").trim()
+      : "";
+    if (active && livePhone) {
+      const cached = localNotes[active.iccid] || {};
+      localNotes[active.iccid] = { ...cached, phone: livePhone };
+      if (cached.phone !== livePhone) {
+        try {
+          await api("/api/esim/notes", {
+            method: "PUT",
+            body: JSON.stringify({
+              iccid: active.iccid,
+              label: cached.label || "",
+              phone: livePhone,
+              tags: cached.tags || "",
+            }),
+          });
+        } catch (error) {
+          console.warn("cache active Profile phone", error);
+        }
+      }
+    }
     status.textContent = active
       ? `已读取：${eidCount} 个 eUICC，${profileCount} 个 Profile · 当前使用 ${profileDisplayName(active)}`
       : `已读取：${eidCount} 个 eUICC，${profileCount} 个 Profile · 未发现已启用 Profile`;
@@ -928,7 +1162,13 @@ async function loadESIM() {
     }
     list.className = "list";
     const profileItems = profiles.map((profile) => {
-      const note = notes[profile.iccid] || {};
+      const moduleNote = moduleNotes[profile.iccid] || {};
+      const cachedNote = localNotes[profile.iccid] || {};
+      const note = {
+        label: moduleNote.label || cachedNote.label || "",
+        phone: (profile.state === 1 ? livePhone : "") || moduleNote.phone || cachedNote.phone || "",
+        tags: moduleNote.tags || cachedNote.tags || "",
+      };
       const row = document.createElement("article");
       row.className = `item esim-profile ${profile.state === 1 ? "active" : ""}`;
       const name = document.createElement("strong");
@@ -942,16 +1182,17 @@ async function loadESIM() {
       ].filter(Boolean).join("\n");
       const metadata = document.createElement("div");
       metadata.className = "profile-metadata";
-      if (note.phone) {
+      {
         const phoneRow = document.createElement("div");
         phoneRow.className = "profile-identifier-row";
         const phone = document.createElement("code");
         phone.className = "profile-iccid";
-        phone.textContent = `模块号码 ${maskPhoneNumber(note.phone)}`;
+        phone.textContent = note.phone ? `模块号码 ${maskPhoneNumber(note.phone)}` : "模块号码 未读取";
         const revealPhone = document.createElement("button");
         revealPhone.className = "secondary compact profile-toggle-button";
         revealPhone.type = "button";
         revealPhone.textContent = "显示";
+        revealPhone.disabled = !note.phone;
         revealPhone.addEventListener("click", () => {
           const hidden = revealPhone.textContent === "显示";
           phone.textContent = `模块号码 ${hidden ? note.phone : maskPhoneNumber(note.phone)}`;
@@ -961,6 +1202,7 @@ async function loadESIM() {
         copyPhone.className = "secondary compact profile-copy-button";
         copyPhone.type = "button";
         copyPhone.textContent = "复制号码";
+        copyPhone.disabled = !note.phone;
         copyPhone.addEventListener("click", () => copyIdentifier(note.phone, "模块号码"));
         phoneRow.append(phone, revealPhone, copyPhone);
         metadata.append(phoneRow);
@@ -1092,7 +1334,7 @@ async function loadESIM() {
       actionBox.append(localNote, rename, remove);
       const description = document.createElement("div");
       description.className = "profile-description";
-      description.append(detail, metadata);
+      description.append(detail, metadata, renderProfileAPNs(profile, profileAPNSettings(profileAPNs, profile.iccid)));
       row.append(name, description, actionBox);
       return row;
     });

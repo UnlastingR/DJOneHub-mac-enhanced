@@ -437,9 +437,9 @@ func parseCSCA(resp string) string {
 	return strings.TrimSpace(v)
 }
 
-// parseCNUM 解析 AT+CNUM 响应，提取第一个有效本机号码。
+// ParseCNUM 解析 AT+CNUM 响应，提取第一个有效本机号码。
 // 响应格式: +CNUM: "label","+8613800138000",145
-func parseCNUM(resp string) string {
+func ParseCNUM(resp string) string {
 	for _, line := range splitLines(resp) {
 		if !strings.HasPrefix(line, "+CNUM:") {
 			continue

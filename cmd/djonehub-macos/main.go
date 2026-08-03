@@ -79,6 +79,7 @@ type app struct {
 	esim              *esim.Manager
 	esimSwitchAllowed bool
 	usbAT             *usbAT
+	usbATLifecycleMu  sync.Mutex
 	port              string
 	demo              bool
 	discoveryError    string
@@ -86,10 +87,13 @@ type app struct {
 	usbATBackoffUntil time.Time
 	usbATBackoffErr   string
 
-	smsMu          sync.RWMutex
-	sms            []receivedSMS
-	smsSendMu      sync.Mutex
-	smsReassembler *smscodec.Reassembler
+	smsMu            sync.RWMutex
+	sms              []receivedSMS
+	smsHistoryLoaded bool
+	smsHistoryDirty  bool
+	smsHistoryPath   string
+	smsSendMu        sync.Mutex
+	smsReassembler   *smscodec.Reassembler
 
 	smsPollInterval  time.Duration
 	smsAutoCleanupME bool
@@ -117,6 +121,15 @@ type app struct {
 	profileNotesPath   string
 
 	moduleNotesMu sync.Mutex
+
+	profileAPNMu       sync.Mutex
+	profileAPNs        map[string]profileAPNSettings
+	profileAPNsLoaded  bool
+	profileAPNsPath    string
+	apnApplyMu         sync.Mutex
+	apnAppliedMu       sync.Mutex
+	apnAppliedICCID    string
+	apnAppliedConfigID string
 
 	trafficMu        sync.Mutex
 	trafficBaselines map[string]networkByteCounters
@@ -369,6 +382,7 @@ func serve(instance *app, listen string) {
 	defer stop()
 	if !instance.demo {
 		go instance.startCellularPolicyGuard(ctx)
+		go instance.startProfileAPNGuard(ctx)
 	}
 
 	if !instance.demo {
@@ -580,14 +594,20 @@ func usbSpeedName(speed int) string {
 }
 
 func (a *app) recordSMS(sender, content string, timestamp time.Time) {
-	a.mergeSMS([]receivedSMS{{
+	_, _, err := a.mergeSMS([]receivedSMS{{
 		Sender: sender, Content: content, Timestamp: timestamp,
 	}})
+	if err != nil {
+		log.Printf("persist received SMS: %v", err)
+	}
 }
 
-func (a *app) mergeSMS(messages []receivedSMS) (newCount int, total int) {
+func (a *app) mergeSMS(messages []receivedSMS) (newCount int, total int, persistErr error) {
 	a.smsMu.Lock()
 	defer a.smsMu.Unlock()
+	if err := a.loadSMSHistoryLocked(); err != nil {
+		return 0, len(a.sms), err
+	}
 	seen := make(map[string]bool, len(a.sms)+len(messages))
 	for _, item := range a.sms {
 		seen[smsCacheKey(item)] = true
@@ -607,10 +627,19 @@ func (a *app) mergeSMS(messages []receivedSMS) (newCount int, total int) {
 	sort.SliceStable(a.sms, func(i, j int) bool {
 		return a.sms[i].Timestamp.After(a.sms[j].Timestamp)
 	})
-	if len(a.sms) > 500 {
-		a.sms = a.sms[:500]
+	if len(a.sms) > maxSMSHistoryItems {
+		a.sms = a.sms[:maxSMSHistoryItems]
 	}
-	return newCount, len(a.sms)
+	if newCount > 0 {
+		a.smsHistoryDirty = true
+	}
+	if a.smsHistoryDirty {
+		persistErr = a.persistSMSHistoryLocked()
+		if persistErr == nil {
+			a.smsHistoryDirty = false
+		}
+	}
+	return newCount, len(a.sms), persistErr
 }
 
 func smsCacheKey(item receivedSMS) string {
@@ -662,7 +691,11 @@ func (a *app) pollSMSOnce() error {
 		a.setSMSPollStatus(err)
 		return err
 	}
-	newCount, total := a.mergeSMS(messages)
+	newCount, total, persistErr := a.mergeSMS(messages)
+	if persistErr != nil {
+		a.setSMSPollStatus(persistErr)
+		return fmt.Errorf("persist SMS history before module cleanup: %w", persistErr)
+	}
 	if a.smsAutoCleanupME && len(messages) > 0 {
 		before, after, cleanupErr := a.clearUSBATSMSMemory("ME")
 		if cleanupErr != nil {
@@ -679,6 +712,8 @@ func (a *app) pollSMSOnce() error {
 }
 
 func (a *app) ensureUSBAT() error {
+	a.usbATLifecycleMu.Lock()
+	defer a.usbATLifecycleMu.Unlock()
 	if a.demo || a.modem != nil || a.usbAT != nil {
 		return nil
 	}
@@ -726,6 +761,8 @@ func (a *app) resetUSBATIfGone(err error) {
 // markUSBATDetached clears state belonging to a physically removed module.
 // A later status/SMS poll will discover and open a newly connected module.
 func (a *app) markUSBATDetached(reason string) {
+	a.usbATLifecycleMu.Lock()
+	defer a.usbATLifecycleMu.Unlock()
 	if a.usbAT != nil {
 		log.Printf("USB AT bridge detached; waiting for a new enumeration: %s", reason)
 		a.usbAT.Close()
@@ -739,6 +776,7 @@ func (a *app) markUSBATDetached(reason string) {
 	a.callMu.Lock()
 	a.callConfigured = false
 	a.callMu.Unlock()
+	a.clearAppliedProfileAPN()
 	if manager, _ := a.currentESIMManager(); manager != nil {
 		manager.NotifyModemReset()
 	}
@@ -773,6 +811,10 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("PUT /api/esim/notes", a.saveESIMNote)
 	mux.HandleFunc("GET /api/esim/module-notes", a.listModuleESIMNotes)
 	mux.HandleFunc("PUT /api/esim/module-notes", a.saveModuleESIMNote)
+	mux.HandleFunc("GET /api/esim/apns", a.listProfileAPNs)
+	mux.HandleFunc("PUT /api/esim/apns", a.saveProfileAPN)
+	mux.HandleFunc("DELETE /api/esim/apns", a.deleteProfileAPN)
+	mux.HandleFunc("POST /api/esim/apns/select", a.selectProfileAPN)
 	mux.HandleFunc("GET /api/esim/health", a.esimHealth)
 	mux.HandleFunc("POST /api/esim/phonebook/probe", a.probeESIMPhonebook)
 	mux.HandleFunc("POST /api/esim/switch", a.switchESIM)
@@ -809,6 +851,7 @@ func (a *app) status(w http.ResponseWriter, _ *http.Request) {
 			Firmware:      "EG25GGBR07A08M2G",
 			ICCID:         "89860123456789012345",
 			IMSI:          "460001234567890",
+			PhoneNumber:   "+8613800138000",
 			Operator:      "China Mobile",
 			SimInserted:   true,
 			SignalDBM:     -73,
@@ -883,6 +926,7 @@ func (a *app) usbATStatus() (modem.DeviceStatus, error) {
 	copsResp, _ := a.usbAT.Command("AT+COPS?", 3*time.Second)
 	qccidResp, _ := a.usbAT.Command("AT+QCCID", 3*time.Second)
 	cimiResp, _ := a.usbAT.Command("AT+CIMI", 3*time.Second)
+	cnumResp, _ := a.usbAT.Command("AT+CNUM", 3*time.Second)
 	qnwinfoResp, _ := a.usbAT.Command("AT+QNWINFO", 3*time.Second)
 	usbnetResp, _ := a.usbAT.Command(`AT+QCFG="usbnet"`, 3*time.Second)
 
@@ -900,6 +944,7 @@ func (a *app) usbATStatus() (modem.DeviceStatus, error) {
 		Firmware:      parseUSBATFirmware(firmwareResp),
 		ICCID:         parseUSBATPrefixed(qccidResp, "+QCCID:"),
 		IMSI:          parseUSBATIMSI(cimiResp),
+		PhoneNumber:   modem.ParseCNUM(cnumResp),
 		Operator:      parseUSBATOperator(copsResp),
 		SimInserted:   strings.Contains(strings.ToUpper(cpinResp), "READY"),
 		SignalDBM:     parseUSBATCSQDBM(csqResp),
@@ -1195,9 +1240,14 @@ func decodeUSBATPDU(header, pduHex string) (receivedSMS, smscodec.ConcatInfo, er
 }
 
 func (a *app) listSMS(w http.ResponseWriter, _ *http.Request) {
-	a.smsMu.RLock()
+	a.smsMu.Lock()
+	if err := a.loadSMSHistoryLocked(); err != nil {
+		a.smsMu.Unlock()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	items := append([]receivedSMS(nil), a.sms...)
-	a.smsMu.RUnlock()
+	a.smsMu.Unlock()
 	if items == nil {
 		items = []receivedSMS{}
 	}
@@ -1205,11 +1255,16 @@ func (a *app) listSMS(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *app) smsStatus(w http.ResponseWriter, _ *http.Request) {
-	a.smsMu.RLock()
+	a.smsMu.Lock()
+	if err := a.loadSMSHistoryLocked(); err != nil {
+		a.smsMu.Unlock()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	lastPoll := a.smsLastPoll
 	lastPollError := a.smsLastPollError
 	count := len(a.sms)
-	a.smsMu.RUnlock()
+	a.smsMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"count":           count,
 		"polling":         !a.demo && a.modem == nil,
@@ -1855,7 +1910,9 @@ func (a *app) applyCellularPolicyLocked() error {
 		}
 		if applied == 0 {
 			if len(skipped) == 0 {
-				return errors.New("未找到可用的 4G 网络服务")
+				// SMS mode intentionally exposes no macOS network service. Persist the
+				// guard so a later switch to ECM cannot silently restore a data route.
+				return a.persistNetworkPolicyLocked()
 			}
 			return errors.New(strings.Join(skipped, "; "))
 		}

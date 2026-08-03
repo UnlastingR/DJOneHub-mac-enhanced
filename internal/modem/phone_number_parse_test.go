@@ -37,9 +37,9 @@ func TestParseCNUM(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseCNUM(tt.resp)
+			got := ParseCNUM(tt.resp)
 			if got != tt.want {
-				t.Fatalf("parseCNUM()=%q want=%q", got, tt.want)
+				t.Fatalf("ParseCNUM()=%q want=%q", got, tt.want)
 			}
 		})
 	}

@@ -58,6 +58,14 @@
       <div><span>本次上传流量</span><strong id="traffic-session-tx">--</strong></div>
       <div><span>本次总流量</span><strong id="traffic-session-total">--</strong></div>
       </div>
+      <div class="current-number-row">
+        <span>当前号码</span>
+        <code id="current-phone-number">--</code>
+        <div class="current-number-actions">
+          <button id="toggle-current-phone" class="secondary compact" type="button" disabled>显示</button>
+          <button id="copy-current-phone" class="secondary compact" type="button" disabled>复制号码</button>
+        </div>
+      </div>
     </section>
     <section id="hardware-details" class="hardware-details" hidden></section>
     <p id="workmode-status" class="inline-status" hidden></p>
@@ -210,6 +218,6 @@
     </form>
   </div>
   <div id="notice" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=20260729-gps-ui"></script>
+  <script src="/app.js?v=20260803-profile-apns"></script>
 </body>
 </html>
