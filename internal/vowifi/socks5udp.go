@@ -272,11 +272,12 @@ func (d *SOCKS5UDPDataplane) readLoop() {
 				return
 			}
 		}
-		payload, err := decodeSOCKS5UDPDatagram(buffer[:n])
+		source, payload, err := decodeSOCKS5UDPDatagramFrom(buffer[:n])
 		if err != nil {
 			d.reportError(err)
 			continue
 		}
+		d.pinTargetFromResponse(source)
 		_, marker := d.ikeEndpoint()
 		if !marker {
 			d.deliver(d.ikeRx, payload)
@@ -395,26 +396,70 @@ func encodeSOCKS5UDPDatagram(target string, payload []byte) ([]byte, error) {
 }
 
 func decodeSOCKS5UDPDatagram(datagram []byte) ([]byte, error) {
+	_, payload, err := decodeSOCKS5UDPDatagramFrom(datagram)
+	return payload, err
+}
+
+func decodeSOCKS5UDPDatagramFrom(datagram []byte) (string, []byte, error) {
 	if len(datagram) < 4 || datagram[0] != 0 || datagram[1] != 0 || datagram[2] != 0 {
-		return nil, errors.New("invalid SOCKS5 UDP datagram header")
+		return "", nil, errors.New("invalid SOCKS5 UDP datagram header")
 	}
 	index := 4
+	var host string
 	switch datagram[3] {
 	case socksAddressIPv4:
+		if index+net.IPv4len > len(datagram) {
+			return "", nil, errors.New("truncated SOCKS5 UDP IPv4 address")
+		}
+		host = net.IP(datagram[index : index+net.IPv4len]).String()
 		index += net.IPv4len
 	case socksAddressIPv6:
+		if index+net.IPv6len > len(datagram) {
+			return "", nil, errors.New("truncated SOCKS5 UDP IPv6 address")
+		}
+		host = net.IP(datagram[index : index+net.IPv6len]).String()
 		index += net.IPv6len
 	case socksAddressDomain:
 		if len(datagram) <= index {
-			return nil, errors.New("truncated SOCKS5 UDP hostname")
+			return "", nil, errors.New("truncated SOCKS5 UDP hostname")
 		}
-		index += 1 + int(datagram[index])
+		length := int(datagram[index])
+		index++
+		if length == 0 || index+length > len(datagram) {
+			return "", nil, errors.New("truncated SOCKS5 UDP hostname")
+		}
+		host = string(datagram[index : index+length])
+		index += length
 	default:
-		return nil, errors.New("unsupported SOCKS5 UDP address type")
+		return "", nil, errors.New("unsupported SOCKS5 UDP address type")
 	}
+	if index+2 > len(datagram) {
+		return "", nil, errors.New("truncated SOCKS5 UDP datagram")
+	}
+	port := binary.BigEndian.Uint16(datagram[index : index+2])
 	index += 2
-	if index > len(datagram) {
-		return nil, errors.New("truncated SOCKS5 UDP datagram")
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), append([]byte(nil), datagram[index:]...), nil
+}
+
+// pinTargetFromResponse keeps IKE and ESP on the ePDG backend selected for the
+// first response. Vodafone publishes several addresses for one ePDG hostname;
+// resolving the hostname again after the UDP 500 -> 4500 transition can split a
+// single IKE association across two gateways.
+func (d *SOCKS5UDPDataplane) pinTargetFromResponse(source string) bool {
+	if d == nil {
+		return false
 	}
-	return append([]byte(nil), datagram[index:]...), nil
+	sourceHost, sourcePort, err := net.SplitHostPort(strings.TrimSpace(source))
+	if err != nil || net.ParseIP(strings.Trim(sourceHost, "[]")) == nil {
+		return false
+	}
+
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	currentHost, currentPort, err := net.SplitHostPort(d.target)
+	if err != nil || currentPort != sourcePort || net.ParseIP(strings.Trim(currentHost, "[]")) != nil {
+		return false
+	}
+	d.target = net.JoinHostPort(sourceHost, currentPort)
+	return true
 }

@@ -64,6 +64,7 @@ type voWiFiHelperServer struct {
 	routes        []string
 	saCleanup     string
 	utunOpened    bool
+	utun          *macUTUNDevice
 }
 
 type voWiFiMacRoutingManager struct {
@@ -354,10 +355,11 @@ func (s *voWiFiHelperServer) handleConnection(connection net.Conn) bool {
 			err = errors.New("utun was already opened")
 			break
 		}
-		if err = sendVoWiFiUTUN(connection); err == nil {
+		if s.utun, err = sendVoWiFiUTUN(connection); err == nil {
 			s.utunOpened = true
 			return false
 		}
+		s.utun = nil
 	case "configure":
 		err = s.configure(context.Background(), request)
 	case "add_route":
@@ -487,7 +489,12 @@ func (s *voWiFiHelperServer) cleanupSecurity(ctx context.Context) error {
 }
 
 func (s *voWiFiHelperServer) cleanupAll(ctx context.Context) error {
-	return errors.Join(s.cleanupSecurity(ctx), s.cleanupRoutes(ctx))
+	err := errors.Join(s.cleanupSecurity(ctx), s.cleanupRoutes(ctx))
+	if s.utun != nil {
+		err = errors.Join(err, s.utun.Close(ctx))
+		s.utun = nil
+	}
+	return err
 }
 
 func buildMacIMSSecurityScripts(request voiceclient.IMSSecurityAssociationInstallRequest) (string, string, error) {

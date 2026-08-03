@@ -12,6 +12,6 @@ func (h *voWiFiPrivilegedHelper) OpenUTUN(context.Context) (*macUTUNDevice, erro
 	return nil, errors.New("VoWiFi utun is only supported on macOS")
 }
 
-func sendVoWiFiUTUN(net.Conn) error {
-	return errors.New("VoWiFi utun is only supported on macOS")
+func sendVoWiFiUTUN(net.Conn) (*macUTUNDevice, error) {
+	return nil, errors.New("VoWiFi utun is only supported on macOS")
 }

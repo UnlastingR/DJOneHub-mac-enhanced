@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	voWiFiPhaseStopped  = "stopped"
-	voWiFiPhaseStarting = "starting"
-	voWiFiPhaseReady    = "ready"
-	voWiFiPhaseStopping = "stopping"
-	voWiFiPhaseError    = "error"
+	voWiFiPhaseStopped     = "stopped"
+	voWiFiPhaseStarting    = "starting"
+	voWiFiPhaseReady       = "ready"
+	voWiFiPhaseStopping    = "stopping"
+	voWiFiPhaseError       = "error"
+	voWiFiDefaultPCSCFPort = 5060
 )
 
 type voWiFiRuntimeStatus struct {
@@ -324,8 +325,9 @@ func (c *voWiFiRuntimeController) runStart(parent context.Context, done chan str
 			if len(result.DNSServers) == 0 {
 				return swu.TUNRoutingConfig{}, errors.New("ePDG did not provide IMS DNS servers")
 			}
-			routes := make([]swu.TUNRoute, 0, len(result.DNSServers))
-			for _, server := range result.DNSServers {
+			routeTargets := append(append([]string(nil), result.DNSServers...), result.PCSCFServers...)
+			routes := make([]swu.TUNRoute, 0, len(routeTargets))
+			for _, server := range routeTargets {
 				routes = append(routes, swu.TUNRoute{Destination: server})
 			}
 			return swu.TUNRoutingConfig{
@@ -370,6 +372,7 @@ func (c *voWiFiRuntimeController) runStart(parent context.Context, done chan str
 		},
 	})
 	if err != nil {
+		logVoWiFiPacketStats("startup failure", tunnel.PacketStats())
 		c.finishStartError(err, parent.Err() != nil)
 		return
 	}
@@ -671,7 +674,7 @@ func (m *voWiFiTrackingTunnelManager) EstablishTunnel(ctx context.Context, cfg s
 		return nil, err
 	}
 	result := session.Result()
-	log.Printf("VoWiFi ePDG tunnel established: inner=%s dns=%v epdg=%s", result.LocalInnerIP, result.DNSServers, result.EPDGAddress)
+	log.Printf("VoWiFi ePDG tunnel established: inner=%s dns=%v pcscf=%v epdg=%s", result.LocalInnerIP, result.DNSServers, result.PCSCFServers, result.EPDGAddress)
 	m.mu.Lock()
 	m.last = session
 	m.mu.Unlock()
@@ -689,6 +692,33 @@ func (m *voWiFiTrackingTunnelManager) Result() swu.TunnelResult {
 		return swu.TunnelResult{}
 	}
 	return session.Result()
+}
+
+func (m *voWiFiTrackingTunnelManager) PacketStats() swu.PacketTunnelStats {
+	if m == nil {
+		return swu.PacketTunnelStats{}
+	}
+	m.mu.Lock()
+	session := m.last
+	m.mu.Unlock()
+	if provider, ok := session.(interface{ PacketStats() swu.PacketTunnelStats }); ok {
+		return provider.PacketStats()
+	}
+	return swu.PacketTunnelStats{}
+}
+
+func logVoWiFiPacketStats(reason string, stats swu.PacketTunnelStats) {
+	log.Printf("VoWiFi dataplane stats after %s: inner_out=%d esp_out=%d inner_in=%d esp_in=%d out_errors=%d in_errors=%d invalid_drops=%d replay_drops=%d",
+		reason,
+		stats.OutboundInnerPackets,
+		stats.OutboundESPPackets,
+		stats.InboundInnerPackets,
+		stats.InboundESPPackets,
+		stats.OutboundErrors,
+		stats.InboundErrors,
+		stats.InvalidDrops,
+		stats.ReplayDrops,
+	)
 }
 
 func (m *voWiFiTrackingTunnelManager) Close(ctx context.Context) error {
@@ -719,7 +749,7 @@ func (m *voWiFiIMSRegistrar) RegisterIMS(ctx context.Context, cfg runtimehost.IM
 			LocalAddr:              net.JoinHostPort(cfg.Tunnel.LocalInnerIP, strconvItoaVoWiFi(voiceclient.DefaultSecurityPortC)),
 			ContactHost:            cfg.Tunnel.LocalInnerIP,
 			ContactPort:            voiceclient.DefaultSecurityPortC,
-			Timeout:                12 * time.Second,
+			Timeout:                45 * time.Second,
 			Expires:                3600,
 			KeepaliveInterval:      25 * time.Second,
 			RefreshRetryInterval:   30 * time.Second,
@@ -795,6 +825,23 @@ func resolveVoWiFiPCSCFTargets(ctx context.Context, cfg runtimehost.IMSRegistrat
 	if err != nil {
 		return nil, fmt.Errorf("invalid ePDG inner IP: %w", err)
 	}
+	directTargets := voWiFiDirectPCSCFTargets(cfg.Tunnel.PCSCFServers, localIP)
+	for _, target := range directTargets {
+		host, _, splitErr := net.SplitHostPort(target)
+		if splitErr != nil {
+			continue
+		}
+		address, parseErr := netip.ParseAddr(strings.Trim(host, "[]"))
+		if parseErr != nil {
+			continue
+		}
+		if routeErr := helper.AddRoute(ctx, address.String()); routeErr != nil {
+			return nil, fmt.Errorf("route P-CSCF %s: %w", address, routeErr)
+		}
+	}
+	if len(directTargets) > 0 {
+		return directTargets, nil
+	}
 	resolver := voiceclient.NetSIPResolver{DNSServers: append([]string(nil), cfg.Tunnel.DNSServers...), Timeout: 8 * time.Second}
 	var candidates []string
 	if cfg.Prepared != nil {
@@ -841,6 +888,9 @@ func resolveVoWiFiPCSCFTargets(ctx context.Context, cfg runtimehost.IMSRegistrat
 			}
 			targets = appendUniqueVoWiFi(targets, net.JoinHostPort(address.String(), port))
 		}
+		if len(targets) == 0 {
+			resolveErrors = append(resolveErrors, fmt.Errorf("%s: DNS returned no usable IP address (%v)", candidate, resolved))
+		}
 	}
 	if len(targets) == 0 {
 		if len(resolveErrors) > 0 {
@@ -849,6 +899,22 @@ func resolveVoWiFiPCSCFTargets(ctx context.Context, cfg runtimehost.IMSRegistrat
 		return nil, errors.New("IMS DNS returned no P-CSCF address matching the ePDG inner IP family")
 	}
 	return targets, nil
+}
+
+func voWiFiDirectPCSCFTargets(servers []string, localIP netip.Addr) []string {
+	var targets []string
+	for _, server := range servers {
+		address, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(server), "[]"))
+		if err != nil || address.Is4() != localIP.Is4() {
+			continue
+		}
+		address = address.Unmap()
+		if address.IsUnspecified() || address.IsLoopback() || address.IsMulticast() || fakeVoWiFiIP(net.IP(address.AsSlice())) {
+			continue
+		}
+		targets = appendUniqueVoWiFi(targets, net.JoinHostPort(address.String(), strconvItoaVoWiFi(voWiFiDefaultPCSCFPort)))
+	}
+	return targets
 }
 
 func appendUniqueVoWiFi(items []string, value string) []string {

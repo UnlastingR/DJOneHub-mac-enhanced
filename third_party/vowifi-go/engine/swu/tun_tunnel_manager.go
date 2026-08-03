@@ -58,6 +58,7 @@ type TUNPacketTunnelSession struct {
 
 var _ TunnelManager = (*TUNTunnelManager)(nil)
 var _ TunnelSession = (*TUNPacketTunnelSession)(nil)
+var _ interface{ PacketStats() PacketTunnelStats } = (*TUNPacketTunnelSession)(nil)
 var _ ChildSARekeyScheduler = (*TUNPacketTunnelSession)(nil)
 
 func NewTUNTunnelManager(cfg TUNTunnelManagerConfig) *TUNTunnelManager {
@@ -290,6 +291,21 @@ func (s *TUNPacketTunnelSession) Result() TunnelResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return cloneTunnelResult(s.result)
+}
+
+// PacketStats exposes the underlying userspace ESP counters without requiring
+// callers to know the concrete packet session type.
+func (s *TUNPacketTunnelSession) PacketStats() PacketTunnelStats {
+	if s == nil {
+		return PacketTunnelStats{}
+	}
+	s.mu.Lock()
+	base := s.base
+	s.mu.Unlock()
+	if base == nil {
+		return PacketTunnelStats{}
+	}
+	return base.PacketStats()
 }
 
 func (s *TUNPacketTunnelSession) RekeyChildSA(ctx context.Context) (TunnelResult, error) {

@@ -23,6 +23,24 @@ func TestSOCKS5UDPDatagramDomainRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSOCKS5UDPDatagramDecodesResponseSource(t *testing.T) {
+	payload := []byte{1, 2, 3, 4}
+	wire, err := encodeSOCKS5UDPDatagram("88.82.11.221:500", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, decoded, err := decodeSOCKS5UDPDatagramFrom(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != "88.82.11.221:500" {
+		t.Fatalf("source=%q", source)
+	}
+	if !bytes.Equal(decoded, payload) {
+		t.Fatalf("decoded=% X want=% X", decoded, payload)
+	}
+}
+
 func TestSOCKS5UDPDatagramRejectsFragments(t *testing.T) {
 	if _, err := decodeSOCKS5UDPDatagram([]byte{0, 0, 1, 1, 127, 0, 0, 1, 0, 53}); err == nil {
 		t.Fatal("fragmented datagram was accepted")
@@ -60,5 +78,37 @@ func TestEnableNATTraversalPreservesIPv6Host(t *testing.T) {
 	target, marker := dataplane.ikeEndpoint()
 	if target != "[2001:db8::1]:4500" || !marker {
 		t.Fatalf("endpoint=%q marker=%t", target, marker)
+	}
+}
+
+func TestResponsePinsHostnameAcrossNATTraversal(t *testing.T) {
+	dataplane := &SOCKS5UDPDataplane{target: "epdg.epc.mnc015.mcc234.pub.3gppnetwork.org:500"}
+	if !dataplane.pinTargetFromResponse("88.82.11.221:500") {
+		t.Fatal("expected response to pin target")
+	}
+	if err := dataplane.EnableNATTraversal(); err != nil {
+		t.Fatal(err)
+	}
+	target, marker := dataplane.ikeEndpoint()
+	if target != "88.82.11.221:4500" || !marker {
+		t.Fatalf("endpoint=%q marker=%t", target, marker)
+	}
+}
+
+func TestResponseDoesNotReplacePinnedTarget(t *testing.T) {
+	dataplane := &SOCKS5UDPDataplane{target: "88.82.11.221:500"}
+	if dataplane.pinTargetFromResponse("148.252.188.96:500") {
+		t.Fatal("already pinned target was replaced")
+	}
+	target, _ := dataplane.ikeEndpoint()
+	if target != "88.82.11.221:500" {
+		t.Fatalf("endpoint=%q", target)
+	}
+}
+
+func TestResponseDoesNotPinMismatchedPort(t *testing.T) {
+	dataplane := &SOCKS5UDPDataplane{target: "epdg.example:500"}
+	if dataplane.pinTargetFromResponse("88.82.11.221:4500") {
+		t.Fatal("mismatched response port pinned target")
 	}
 }

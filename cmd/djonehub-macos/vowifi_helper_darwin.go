@@ -78,20 +78,29 @@ func (h *voWiFiPrivilegedHelper) OpenUTUN(ctx context.Context) (*macUTUNDevice, 
 	return newMacUTUNDeviceFromFD(descriptors[0], response.Interface)
 }
 
-func sendVoWiFiUTUN(connection net.Conn) error {
+func sendVoWiFiUTUN(connection net.Conn) (*macUTUNDevice, error) {
 	unixConnection, ok := connection.(*net.UnixConn)
 	if !ok {
-		return errors.New("VoWiFi helper connection is not a Unix socket")
+		return nil, errors.New("VoWiFi helper connection is not a Unix socket")
 	}
 	device, err := openMacUTUNDevice()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer device.Close(context.Background())
+	failed := true
+	defer func() {
+		if failed {
+			_ = device.Close(context.Background())
+		}
+	}()
 	payload, err := json.Marshal(voWiFiHelperResponse{OK: true, Interface: device.Name()})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, _, err = unixConnection.WriteMsgUnix(payload, unix.UnixRights(device.fd), nil)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	failed = false
+	return device, nil
 }
